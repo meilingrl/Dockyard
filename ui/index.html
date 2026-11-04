@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="session-token" content="SESSION_TOKEN" />
+    <title>Dockyard · 设备与文件</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <aside>
+      <div class="brand">
+        <span class="brand-icon">D</span>
+        <div>Dockyard<small>设备 · 文件 · 任务</small></div>
+      </div>
+      <div class="workspace-label">个人工作空间</div>
+      <nav id="nav"></nav>
+      <div class="sidebar-bottom">
+        <span class="dot"></span> 本机运行 · SSH 连接<small
+          >DESKTOP PREVIEW 0.1</small
+        >
+      </div>
+    </aside>
+    <main>
+      <header>
+        <div>
+          <span class="eyebrow">YOUR PERSONAL DOCK</span>
+          <h1 id="page-title">设备总览</h1>
+          <p id="page-subtitle">让设备里的工作，看得见。</p>
+        </div>
+        <div class="device-pill">
+          <span class="dot" id="connection-dot"></span
+          ><span id="device-label">Raspberry Pi</span
+          ><button id="refresh" title="刷新当前页面">↻</button>
+        </div>
+      </header>
+      <div id="notice" role="status" hidden></div>
+      <section id="content"></section>
+    </main>
+    <dialog id="dialog">
+      <form method="dialog">
+        <div id="dialog-content"></div>
+        <div class="dialog-actions">
+          <button value="cancel">取消</button
+          ><button type="button" class="primary" id="dialog-confirm">
+            确认
+          </button>
+        </div>
+      </form>
+    </dialog>
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>
