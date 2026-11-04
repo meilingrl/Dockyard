@@ -1,3 +1,6 @@
+import { createExplorer } from "./explorer.js";
+import { createMonitor } from "./monitor.js";
+import { icon } from "./icons.js";
 const $ = (s) => document.querySelector(s),
   esc = (s) =>
     String(s ?? "").replace(
@@ -40,7 +43,7 @@ const labels = {
   queued: "等待中",
 };
 let config,
-  page = "overview",
+  page = "files",
   generation = 0,
   refreshing = false;
 const paneState = {
@@ -86,9 +89,10 @@ const pages = {
   settings: ["⚙", "设置", "连接设置", "一次配置，连接你的设备与存储。"],
 };
 $("#nav").innerHTML = Object.entries(pages)
+  .sort(([a], [b]) => (a === "files" ? -1 : b === "files" ? 1 : 0))
   .map(
     ([key, v]) =>
-      `<button data-page="${key}" aria-label="${v[1]}"><span class="nav-icon" aria-hidden="true">${v[0]}</span>${v[1]}</button>`,
+      `<button data-page="${key}" aria-label="${v[1]}">${icon({ files: "folder", overview: "activity", tasks: "transfer", backup: "backup", apps: "apps", settings: "settings" }[key])}${v[1]}</button>`,
   )
   .join("");
 $("#nav").onclick = (e) => {
@@ -97,7 +101,10 @@ $("#nav").onclick = (e) => {
 };
 $("#refresh").onclick = action(() => navigate(page));
 async function navigate(next) {
+  explorer.destroy();
+  monitorView.destroy();
   page = next;
+  document.body.classList.toggle("monitor-open", next === "overview");
   const seq = ++generation;
   $("#page-title").textContent = pages[page][2];
   $("#page-subtitle").textContent = pages[page][3];
@@ -121,154 +128,33 @@ async function navigate(next) {
         `<div class="error-inline">${esc(e.message)}</div>`;
   }
 }
-function processTable(data) {
-  return `<div class="section-head"><h2>运行中的进程</h2><span>按 CPU 占用排序 · 最多 30 项</span></div><div class="card table-card"><table><thead><tr><th>进程名称</th><th>PID</th><th>CPU</th><th>内存</th><th>状态</th></tr></thead><tbody>${(
-    data.processes || []
-  )
-    .sort((a, b) => (b.cpu_percent || 0) - (a.cpu_percent || 0))
-    .slice(0, 30)
-    .map(
-      (p) =>
-        `<tr><td>${esc(p.name)}</td><td class="muted">${p.pid}</td><td>${pct(p.cpu_percent)}%</td><td>${pct(p.memory_percent)}%</td><td>${esc(p.status)}</td></tr>`,
-    )
-    .join("")}</tbody></table></div>`;
+const explorer = createExplorer({
+  api,
+  esc,
+  bytes,
+  notify,
+  dialog,
+  config: () => config,
+});
+const monitorView = createMonitor({ api, esc, bytes });
+async function files() {
+  await explorer.mount($("#content"));
 }
-async function overview(seq) {
-  if (!$("#monitor"))
-    $("#content").innerHTML =
-      `<div class="hero"><div><h2>一个窗口，连接你的设备。</h2><p>${esc(config.user)}@${esc(config.host)} · 通过已有 SSH 密钥连接</p></div><span class="pill">RASPBERRY PI</span></div><div id="monitor"><div class="card"><div class="skeleton"></div><p class="hint">正在读取设备状态…</p></div></div>`;
-  try {
-    const d = await api("monitor");
-    if (seq !== generation) return;
-    $("#connection-dot").classList.remove("offline");
-    const disk =
-      (d.fs || []).find((f) => f.mnt_point === "/srv/pi5-data") ||
-      (d.fs || [])[0] ||
-      {};
-    $("#monitor").innerHTML =
-      `<div class="grid"><div class="card"><div class="metric-label">处理器使用率</div><div class="metric">${pct(d.cpu?.total)}<small>%</small></div><div class="metric-note">${esc(d.system?.linux_distro || d.system?.os_name || "Linux")} · ${esc(d.system?.hostname || "pi5")}</div><div class="bar"><i style="width:${Math.min(100, d.cpu?.total || 0)}%"></i></div></div><div class="card"><div class="metric-label">内存使用率</div><div class="metric">${pct(d.mem?.percent)}<small>%</small></div><div class="metric-note">${bytes(d.mem?.used)} / ${bytes(d.mem?.total)}</div><div class="bar"><i style="width:${Math.min(100, d.mem?.percent || 0)}%"></i></div></div><div class="card"><div class="metric-label">数据磁盘可用空间</div><div class="metric">${bytes(disk.free ?? disk.size - disk.used)}</div><div class="metric-note">${esc(disk.mnt_point || "—")} · 共 ${bytes(disk.size)}</div><div class="bar"><i style="width:${Math.min(100, disk.percent || 0)}%"></i></div></div></div>${processTable(d)}`;
-  } catch (e) {
-    if (seq !== generation) return;
-    $("#connection-dot").classList.add("offline");
-    $("#monitor").innerHTML =
-      `<div class="error-inline">尚未读取到监控数据：${esc(e.message)}<br>文件传输与备份仍可独立使用。监控需要树莓派上的 Glances 服务。</div>`;
-  }
-}
-function paneHTML(side, title) {
-  const p = paneState[side];
-  return `<div class="card pane"><div class="pane-head"><div class="pane-title"><strong>${title}</strong><select id="${side}-device" aria-label="${title}设备"><option value="local" ${p.device === "local" ? "selected" : ""}>这台电脑</option><option value="pi" ${p.device === "pi" ? "selected" : ""}>树莓派</option></select></div><div class="path-row"><button id="${side}-up" title="上一级">↑</button><input id="${side}-path" value="${esc(p.path)}" aria-label="${title}路径"><button id="${side}-go">前往</button></div></div><div class="file-list" id="${side}-list"><div class="empty">正在读取…</div></div><div class="pane-footer"><span id="${side}-count">按目录浏览</span><button id="${side}-mkdir" style="float:right;padding:2px 7px;font-size:10px">新建目录</button></div></div>`;
-}
-async function files(seq) {
-  $("#content").innerHTML =
-    `<div class="toolbar"><button class="primary" id="copy-right">左侧 → 右侧</button><button id="copy-left">右侧 → 左侧</button><span class="spacer"></span><span class="toolbar-note">复制当前目录内容 · 完成后核验</span></div><div class="panes">${paneHTML("left", "左侧位置")}${paneHTML("right", "右侧位置")}</div><p class="hint">双击文件夹进入。已有不同内容的同名文件会保留并报告冲突。源文件始终保留。</p>`;
-  for (const side of ["left", "right"]) {
-    const load = () => loadPane(side, seq);
-    $("#" + side + "-go").onclick = action(load);
-    $("#" + side + "-path").onkeydown = (e) => {
-      if (e.key === "Enter") action(load)();
-    };
-    $("#" + side + "-device").onchange = () => {
-      $("#" + side + "-path").value =
-        $("#" + side + "-device").value === "local"
-          ? config.localRoot
-          : config.remoteRoot;
-      action(load)();
-    };
-    $("#" + side + "-up").onclick = action(async () => {
-      $("#" + side + "-path").value =
-        $("#" + side + "-path")
-          .value.replace(/\/+$/, "")
-          .replace(/\/[^/]*$/, "") || "/";
-      await load();
-    });
-    $("#" + side + "-mkdir").onclick = () =>
-      dialog(
-        "新建目录",
-        '<label>目录名称</label><input id="new-folder" style="width:100%" autofocus>',
-        "创建",
-        async () => {
-          const name = $("#new-folder").value;
-          if (!name || name.includes("/") || name === "." || name === "..")
-            throw Error("请输入单层目录名称");
-          await api("mkdir", {
-            ...paneState[side],
-            path: paneState[side].path.replace(/\/$/, "") + "/" + name,
-          });
-          await load();
-        },
-      );
-    load();
-  }
-  $("#copy-right").onclick = () => copyDialog("left", "right");
-  $("#copy-left").onclick = () => copyDialog("right", "left");
-}
-const loadIds = { left: 0, right: 0 };
-async function loadPane(side, seq) {
-  const id = ++loadIds[side];
-  const device = $("#" + side + "-device").value,
-    folder = $("#" + side + "-path").value;
-  paneState[side] = { device, path: folder };
-  $("#" + side + "-list").innerHTML = '<div class="empty">正在读取…</div>';
-  try {
-    const rows = await api(
-      "files?device=" + device + "&path=" + encodeURIComponent(folder),
-    );
-    if (seq !== generation || id !== loadIds[side]) return;
-    rows.sort(
-      (a, b) =>
-        Number(b.IsDir) - Number(a.IsDir) || a.Name.localeCompare(b.Name),
-    );
-    const list = $("#" + side + "-list");
-    list.innerHTML = rows.length
-      ? rows
-          .map(
-            (f, i) =>
-              `<button class="file-row" data-index="${i}" title="${esc(f.Name)}"><span class="file-icon">${f.IsDir ? "▰" : "▤"}</span><span class="file-name">${esc(f.Name)}</span><span class="file-size">${f.IsDir ? "文件夹" : bytes(f.Size)}</span></button>`,
-          )
-          .join("")
-      : '<div class="empty"><strong>这个目录还是空的</strong>可以将另一侧的文件复制到这里。</div>';
-    list.ondblclick = (e) => {
-      const el = e.target.closest("[data-index]");
-      if (!el) return;
-      const f = rows[el.dataset.index];
-      if (f.IsDir) {
-        $("#" + side + "-path").value =
-          folder.replace(/\/$/, "") + "/" + f.Name;
-        loadPane(side, seq);
-      } else notify("当前版本按目录传输；文件预览将沿用现有应用入口。");
-    };
-    $("#" + side + "-count").textContent = rows.length + " 个项目";
-  } catch (e) {
-    if (seq === generation && id === loadIds[side])
-      $("#" + side + "-list").innerHTML =
-        '<div class="error-inline">' + esc(e.message) + "</div>";
-  }
-}
-function copyDialog(from, to) {
-  const source = { ...paneState[from] },
-    destination = { ...paneState[to] };
-  dialog(
-    "确认传输方向",
-    `<label>源目录 · ${source.device === "local" ? "这台电脑" : "树莓派"}</label><div class="dialog-path">${esc(source.path)}</div><label>目标目录 · ${destination.device === "local" ? "这台电脑" : "树莓派"}</label><div class="dialog-path">${esc(destination.path)}</div><p class="hint">复制源目录内的内容到目标目录，随后逐文件读取核验。不会删除源文件或覆盖冲突文件。</p>`,
-    "开始复制并核验",
-    async () => {
-      await api("tasks", { kind: "transfer", source, destination });
-      await navigate("tasks");
-    },
-  );
+async function overview() {
+  await monitorView.mount($("#content"));
 }
 function taskHTML(t) {
   const progress = t.progress || {},
     ratio = progress.totalBytes
       ? Math.min(100, (100 * progress.bytes) / progress.totalBytes)
       : 0;
-  return `<div class="card task"><div class="task-head"><div><span class="task-name">${t.kind === "backup" ? "版本备份" : t.kind === "restore" ? "恢复备份" : "文件传输"}</span> <span class="status ${t.status}">${labels[t.status] || t.status}</span></div><div class="task-actions">${t.status === "running" ? `<button data-stop="${t.id}">停止</button>` : ""}${["failed", "stopped", "interrupted"].includes(t.status) && t.kind !== "restore" ? `<button data-retry="${t.id}">继续 / 重试</button>` : ""}</div></div><div class="task-path">${esc(t.source?.path || t.snapshot || "")}<br>↓ ${esc(t.destination?.path || t.repository || "备份仓库")}</div>${t.status === "running" ? `<div class="bar"><i style="width:${ratio}%"></i></div>` : ""}<div class="task-meta"><span>${date(t.createdAt)}</span><span>${t.status === "completed" ? (t.kind === "transfer" ? "内容核验通过" : t.kind === "restore" ? "恢复并核验完成" : "快照已保存") : progress.phase === "verifying" ? "正在核验内容" : progress.phase === "copying" ? "正在复制" : ""}</span><span>${progress.bytes ? bytes(progress.bytes) : ""}${progress.speed ? " · " + bytes(progress.speed) + "/s" : ""}</span><span>${progress.remote ? "树莓派本机执行" : ""}</span></div>${t.error ? `<div class="task-error">${esc(t.error)}</div>` : ""}${t.logs?.length ? `<details><summary>查看执行日志</summary><pre>${esc(t.logs.join("\n"))}</pre></details>` : ""}</div>`;
+  return `<div class="card task"><div class="task-head"><div><span class="task-name">${t.kind === "backup" ? "版本备份" : t.kind === "restore" ? "恢复备份" : "文件传输"}</span> <span class="status ${t.status}">${labels[t.status] || t.status}</span></div><div class="task-actions">${t.status === "running" ? `<button data-stop="${t.id}">停止</button>` : ""}${["failed", "stopped", "interrupted"].includes(t.status) && t.kind !== "restore" ? `<button data-retry="${t.id}">继续 / 重试</button>` : ""}</div></div><div class="task-path">${esc(t.sources?.map((s) => s.path).join(" · ") || t.source?.path || t.snapshot || "")}<br>↓ ${esc(t.destination?.path || t.repository || "备份仓库")}</div>${t.status === "running" ? `<div class="bar"><i style="width:${ratio}%"></i></div>` : ""}<div class="task-meta"><span>${date(t.createdAt)}</span><span>${t.status === "completed" ? (["transfer", "selected-copy"].includes(t.kind) ? "内容核验通过" : t.kind === "restore" ? "恢复并核验完成" : "快照已保存") : progress.phase === "verifying" ? "正在核验内容" : progress.phase === "copying" ? "正在复制" : ""}</span><span>${progress.bytes ? bytes(progress.bytes) : ""}${progress.speed ? " · " + bytes(progress.speed) + "/s" : ""}</span><span>${progress.remote ? "树莓派本机执行" : ""}</span></div>${t.error ? `<div class="task-error">${esc(t.error)}</div>` : ""}${t.logs?.length ? `<details><summary>查看执行日志</summary><pre>${esc(t.logs.join("\n"))}</pre></details>` : ""}</div>`;
 }
 async function tasksPage(seq) {
   const rows = await api("tasks");
   if (seq !== generation) return;
   $("#content").innerHTML =
-    `<div class="section-head" style="margin-top:0"><h2>${rows.length} 项任务</h2><span>任务记录保存在本机</span></div>${rows.length ? rows.map(taskHTML).join("") : '<div class="card empty"><strong>还没有任务</strong>在文件工作台选择两侧目录，开始第一次传输。</div>'}`;
+    `<div class="section-head" style="margin-top:0"><h2>${rows.length} 项任务</h2><span>任务记录保存在本机</span></div>${rows.length ? rows.map(taskHTML).join("") : '<div class="card empty"><strong>还没有任务</strong>在文件中选中项目，复制后进入目标目录粘贴。</div>'}`;
   document.querySelectorAll("[data-stop]").forEach(
     (b) =>
       (b.onclick = action(async () => {
@@ -427,16 +313,16 @@ try {
   paneState.left.path = config.localRoot;
   paneState.right.path = config.remoteRoot;
   $("#device-label").textContent = config.host;
-  await navigate("overview");
+  await navigate("files");
 } catch (e) {
   notify(e.message, true);
 }
 setInterval(async () => {
   if (refreshing || $("#dialog").open || document.hidden) return;
-  if (!["tasks", "overview"].includes(page)) return;
+  if (page !== "tasks") return;
   refreshing = true;
   try {
-    await (page === "tasks" ? tasksPage : overview)(generation);
+    await tasksPage(generation);
   } finally {
     refreshing = false;
   }

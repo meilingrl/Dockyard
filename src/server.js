@@ -15,6 +15,11 @@ import {
   binary,
   run,
 } from "./engine.js";
+import {
+  copySelection,
+  validateSelection,
+  renameItem,
+} from "./file-operations.js";
 import { TaskManager } from "./tasks.js";
 import { Backup } from "./backup.js";
 const root = path.resolve(import.meta.dirname, "..");
@@ -37,6 +42,7 @@ export async function startServer({
   const backup = () => new Backup(dir, config);
   const tasks = new TaskManager(dir, async (t, options) => {
     const frozen = t.connection || config;
+    if (t.kind === "selected-copy") return copySelection(frozen, t, options);
     if (t.kind === "transfer") {
       if (t.source.device === "pi" && t.destination.device === "pi") {
         const { remoteTransfer } = await import("./remote.js");
@@ -115,6 +121,11 @@ export async function startServer({
           "/": "index.html",
           "/app.js": "app.js",
           "/style.css": "style.css",
+          "/explorer.js": "explorer.js",
+          "/icons.js": "icons.js",
+          "/explorer.css": "explorer.css",
+          "/monitor.js": "monitor.js",
+          "/monitor.css": "monitor.css",
         };
         if (!files[url.pathname]) {
           res.writeHead(404);
@@ -205,6 +216,30 @@ export async function startServer({
       if (route === "POST /api/mkdir") {
         await makeDirectory(config, body);
         return json(res, { ok: true });
+      }
+      if (route === "POST /api/paste") {
+        const frozen = {
+          host: config.host,
+          user: config.user,
+          port: Number(config.port),
+        };
+        const selection = await validateSelection(frozen, body);
+        return json(
+          res,
+          tasks.create({
+            kind: "selected-copy",
+            sources: selection.sources,
+            destination: selection.destination,
+            connection: frozen,
+            clientAttached: true,
+          }),
+          201,
+        );
+      }
+      if (route === "POST /api/rename") {
+        if (tasks.list().some((t) => t.status === "running"))
+          throw new Error("任务运行时不能重命名");
+        return json(res, await renameItem(config, body));
       }
       if (route === "GET /api/monitor") return json(res, await monitor());
       if (route === "GET /api/services") {

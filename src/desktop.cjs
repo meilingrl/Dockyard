@@ -52,7 +52,8 @@ if (!app.requestSingleInstanceLock()) {
           buttons: ["继续运行", "停止本机任务并退出"],
           defaultId: 0,
           message: "仍有任务正在执行",
-          detail: "本机任务停止后可以继续；树莓派内部任务会继续在远端运行。",
+          detail:
+            "选中文件复制需要本机保持运行，退出后可重试；旧版远端独立目录任务仍继续运行。",
         });
         if (answer.response === 0) return;
       }

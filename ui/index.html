@@ -6,20 +6,20 @@
     <meta name="session-token" content="SESSION_TOKEN" />
     <title>Dockyard · 设备与文件</title>
     <link rel="stylesheet" href="/style.css" />
+    <link rel="stylesheet" href="/explorer.css" />
+    <link rel="stylesheet" href="/monitor.css" />
   </head>
   <body>
+    <div class="titlebar">
+      <div class="window-mark">Dockyard</div>
+      <div id="explorer-tabs"></div>
+      <span class="window-version">0.2 · preview</span>
+    </div>
+    <div class="addressbar"><div id="explorer-address"></div></div>
     <aside>
-      <div class="brand">
-        <span class="brand-icon">D</span>
-        <div>Dockyard<small>设备 · 文件 · 任务</small></div>
-      </div>
-      <div class="workspace-label">个人工作空间</div>
       <nav id="nav"></nav>
-      <div class="sidebar-bottom">
-        <span class="dot"></span> 本机运行 · SSH 连接<small
-          >DESKTOP PREVIEW 0.1</small
-        >
-      </div>
+      <div id="places"></div>
+      <div class="sidebar-bottom">本机与远端文件<br />SSH · 192.168.2.16</div>
     </aside>
     <main>
       <header>

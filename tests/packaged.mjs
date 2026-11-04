@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 const output =
   "/Users/meilingluo/Documents/Codex/2026-11-04/macos-windows-agent-ssh/outputs";
 const base = await mkdtemp(path.join(os.tmpdir(), "dockyard-package-"));
+await mkdir("work", { recursive: true });
 await mkdir(base + "/source");
 await mkdir(base + "/target");
 await writeFile(base + "/source/a.txt", "packaged app content");
@@ -17,9 +18,8 @@ const app = await electron.launch({
 });
 try {
   const page = await app.firstWindow();
-  await page
-    .getByText("运行中的进程", { exact: true })
-    .waitFor({ timeout: 30000 });
+  await page.getByRole("button", { name: "总览", exact: true }).click();
+  await page.locator(".mon-process").first().waitFor({ timeout: 30000 });
   const readyMs = performance.now() - start;
   await page.screenshot({
     path: output + "/Dockyard-overview.png",
@@ -31,21 +31,36 @@ try {
       .map((m) => ({ type: m.type, memory: m.memory, cpu: m.cpu })),
   );
   await page.getByRole("button", { name: "文件", exact: true }).click();
+  await page.locator('#places [data-location="pi"]').click();
   await page
-    .locator("#right-count")
-    .filter({ hasText: "个项目" })
-    .waitFor({ timeout: 30000 });
+    .locator("#explorer-tabs .ex-tab.active small")
+    .filter({ hasText: "Pi5" })
+    .waitFor();
+  await page
+    .getByText("正在读取目录…", { exact: true })
+    .waitFor({ state: "hidden", timeout: 30000 });
+  assert.equal(
+    await page.locator("#ex-files .ex-error").count(),
+    0,
+    "Pi directory must load without an error",
+  );
+  await page.locator("#ex-count").filter({ hasText: "个项目" }).waitFor();
   await page.screenshot({ path: output + "/Dockyard-files.png", scale: "css" });
-  await page.locator("#left-path").fill(base + "/source");
-  await page.locator("#left-go").click();
-  await page.locator("#right-device").selectOption("local");
-  await page.locator("#right-path").fill(base + "/target");
-  await page.locator("#right-go").click();
-  await page.getByRole("button", { name: "左侧 → 右侧" }).click();
-  await page.getByRole("button", { name: "开始复制并核验" }).click();
+  await page.locator('#places [data-location="local"]').click();
+  await page.getByLabel("当前目录路径").fill(base + "/source");
+  await page.getByLabel("当前目录路径").press("Enter");
+  await page.getByRole("checkbox", { name: "选择 a.txt", exact: true }).check();
   await page
-    .getByText("已完成", { exact: true })
-    .first()
+    .getByRole("button", { name: "复制选中项目 ⌘C", exact: true })
+    .click();
+  await page.getByRole("button", { name: "新建标签", exact: true }).click();
+  await page.getByLabel("当前目录路径").fill(base + "/target");
+  await page.getByLabel("当前目录路径").press("Enter");
+  await page.getByText("此文件夹为空", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "粘贴 ⌘V", exact: true }).click();
+  await page
+    .locator("#ex-transfer")
+    .getByText("已完成 · 核验通过", { exact: true })
     .waitFor({ timeout: 30000 });
   assert.equal(
     await readFile(base + "/target/a.txt", "utf8"),
