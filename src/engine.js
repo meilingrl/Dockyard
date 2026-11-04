@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { realpath, stat } from "node:fs/promises";
 import path from "node:path";
+import os from "node:os";
 export const quote = (s) => "'" + String(s).replaceAll("'", "'\\''") + "'";
 export function binary(name) {
   const candidates = [
@@ -61,6 +62,11 @@ export function environment(c) {
   return {
     ...process.env,
     RCLONE_CONFIG_DOCKYARD_TYPE: "sftp",
+    RCLONE_CONFIG_DOCKYARD_KNOWN_HOSTS_FILE: path.join(
+      os.homedir(),
+      ".ssh",
+      "known_hosts",
+    ),
     RCLONE_CONFIG_DOCKYARD_SSH: ["ssh", ...sshArgs(c)].join(" "),
   };
 }

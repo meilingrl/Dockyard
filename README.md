@@ -4,7 +4,7 @@
 
 ## 使用
 
-打开本次交付的 `Dockyard.app`。已配置当前树莓派地址 `192.168.2.16`，使用现有 `piadmin` SSH 密钥和已验证主机记录。更换设备时在设置修改；首次主机信任仍需先用系统 SSH 建立。
+打开本次交付的 `Dockyard.app`。已配置当前树莓派地址 `192.168.2.16`，使用现有 `piadmin` SSH 密钥和已验证主机记录。macOS 首次访问局域网需允许 Dockyard；若未弹出提示，在“系统设置 → 隐私与安全性 → 本地网络”添加并开启此应用。更换设备时在设置修改；首次主机信任仍需先用系统 SSH 建立。
 
 - 文件：两侧可选本机/树莓派，输入绝对路径，或双击文件夹进入。传输按钮复制**当前源目录内的内容**到目标目录，不在目标下再套一层源目录名。不同内容的同名文件报告冲突，不覆盖。
 - 任务：查看执行状态、日志、失败及核验结果。停止后可继续；已完成文件由 rclone 判断复用，不承诺所有后端支持大文件字节级续传。
@@ -36,7 +36,10 @@ HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install rclone rest
 cp /opt/homebrew/bin/rclone tools/rclone
 cp /opt/homebrew/bin/restic tools/restic
 npm run package
+npm run test:release
 ```
+
+打包流程包含局域网用途声明与本地 ad-hoc 签名；尚未进行 Apple Developer ID 签名或公证。发布验收还需从 Finder 正常启动并验证树莓派连接，不能只用终端启动测试代替。
 
 树莓派准备见 [部署说明](docs/deployment.md)。本轮实机验证与已知范围见 [交付记录](docs/delivery.md)。
 

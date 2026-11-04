@@ -50,3 +50,13 @@
 ## 下一步
 
 先由用户在自己的目录上试用当前交互。待反馈后优先补单文件/多选与预览、定时备份、自动恢复策略，随后评估 Windows 与外网连接。当前不声称完成这些后续能力或用户验收。
+
+## 0.1.1：正常启动时的局域网连接修复（2026-11-04）
+
+用户报告 SFTP 初始化 unexpected EOF。复现发现正常启动的打包应用 SSH 报 No route to host，而终端中的相同 SSH 和配置成功。此前打包界面验证从终端启动 Electron，未覆盖 macOS 对正常应用启动的局域网权限限制；此前通过记录不能作为这一启动方式已通过的证据。
+
+修复：补充 NSLocalNetworkUsageDescription、明确 local.dockyard.desktop 标识并对完成的 bundle 做 ad-hoc 签名。打包命令现已包含签名和签名验证。用户明确授权后，在系统设置中添加并开启 Dockyard 的本地网络访问。保留 SSH StrictHostKeyChecking，同时为 rclone 指定 known_hosts 路径，消除误导性的未校验主机提示。没有改变 Tailscale、Clash、路由、防火墙或 SSH 服务配置。
+
+本轮实际观察：正常启动的输出目录应用读取 /srv/pi5-data/private 返回 6 个条目，界面显示真实目录；监控 API 返回 200，界面显示 CPU、内存与进程。通过该应用后端执行新建 1 MiB 随机中文文件 Mac→Pi 复制，任务 679cc480-4742-43c5-a81f-c7f363223078 completed，完整读取核验 verified=true，0 differences；原 EOF 和主机校验提示均未出现。源码测试 16/16，交付包权限声明与签名检查 2/2 通过，签名自动化脚本在候选包执行成功。
+
+交付目录已替换为 0.1.1，原启动入口及用户配置不变。work/release-0.1.0 是旧包回退材料，当前不再使用；work/release-fix 是修复候选包，保留复查；work/permission-validation-* 与 Pi dockyard-validation/permission-* 是本轮生成测试数据，保留复查，不是正式备份。仍未进行 Developer ID 公证或数十 GB 压力验证。
