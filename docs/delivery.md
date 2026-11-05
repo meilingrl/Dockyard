@@ -75,3 +75,8 @@
 原输出入口已更新到 0.2.0。work/release-0.1.1 保留旧包回退，不在运行；work/files-acceptance 保留生成测试文件与隔离配置，Pi /srv/pi5-data/private/dockyard-validation/文件工作台验收-2305 保留本轮验收文件。未删除正式源数据，未更改网络配置，没有 push。旧输出三风格 HTML / 截图保留历史，不再用于验收；请查看 Dockyard-0.2-* 截图及实际应用。
 
 尚未验证数十 GB 压力、Finder 系统剪贴板、覆盖/删除、媒体缩略图、完整目录树、独立远端选中任务及真正任务队列。安装体积/内存仍未达成轻量化目标；本轮优先解决交互和正确性。
+
+
+## GitHub 仓库接入（2026-11-05）
+
+用户授权补齐 Git 与远程仓库管理。本地既有三次实现提交保留，创建私有远程 https://github.com/meilingrl/Dockyard ，remote 名称 origin。main 作为当前可用基线，feat/desktop-foundation 保留开发分支。源码、测试与项目说明纳入版本控制；安装包、依赖、测试素材、实际应用配置与引擎二进制不上传。上文“不 push”是各轮当时的历史状态，本次授权开始远程同步。

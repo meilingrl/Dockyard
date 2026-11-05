@@ -15,6 +15,12 @@
 
 配置和任务保存在 Electron `userData/state`，通常为 `~/Library/Application Support/Dockyard/state`；备份密码在权限 0600 的本机配置文件中，请独立保存密码以便换机恢复。不会上传到第三方。
 
+## 仓库管理
+
+远程仓库：[meilingrl/Dockyard](https://github.com/meilingrl/Dockyard)（私有）。`main` 保存当前可用基线，功能开发在独立分支进行；现有 `feat/desktop-foundation` 保留首轮开发历史。
+
+`node_modules/`、`dist/`、`work/` 和引擎二进制不纳入 Git；真实配置及备份密码保存在应用数据目录。克隆后按下方开发及打包步骤准备依赖。
+
 ## 开发
 
 Node.js 22+，Mac ARM64；重命名需要本机/远端 Python 3。运行引擎 rclone 1.75.2、restic 0.19.1。Electron 与测试依赖由 lockfile 锁定。
