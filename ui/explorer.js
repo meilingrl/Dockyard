@@ -432,9 +432,13 @@ export function createExplorer({ api, esc, bytes, notify, dialog, config }) {
     if (tab().loading) throw Error("请等待目标目录读取完成");
     submitting = true;
     try {
-      const result = await api("paste", { sources, destination });
+      const result = await api("paste", {
+        sources,
+        destination,
+        requestId: crypto.randomUUID(),
+      });
       taskStates.set(result.id, "submitted");
-      notify("已开始复制 " + sources.length + " 项");
+      notify("已加入复制队列：" + sources.length + " 项");
       await poll();
       return result;
     } finally {
@@ -563,7 +567,16 @@ export function createExplorer({ api, esc, bytes, notify, dialog, config }) {
     const currentEpoch = epoch;
     polling = true;
     try {
-      const data = await api("tasks");
+      const [data, state] = await Promise.all([
+        api("tasks"),
+        api("task-state"),
+      ]);
+      if (state.storageError)
+        notify(
+          "任务记录保存失败，队列已暂停：" +
+            (state.storageError.message || state.storageError),
+          true,
+        );
       if (!live || currentEpoch !== epoch) return;
       const recent = data
           .filter((t) => ["selected-copy", "transfer"].includes(t.kind))
@@ -574,7 +587,7 @@ export function createExplorer({ api, esc, bytes, notify, dialog, config }) {
       tray.innerHTML = recent
         .map(
           (t) =>
-            `<div class="ex-task"><span class="ex-task-icon">${icon(t.status === "completed" ? "check" : "transfer")}</span><div><strong>${esc(t.sources?.length ? t.sources.length + " 项文件" : t.source?.path?.split("/").pop() || "文件传输")}</strong><small>${esc(t.destination?.path || "")}</small></div><span class="ex-spacer"></span><span class="ex-task-result ${t.status === "failed" ? "failed" : ""}" title="${esc(t.error || "")}">${esc(t.status === "completed" ? "已完成 · 核验通过" : t.status === "failed" ? "失败：" + t.error : t.status === "running" ? (t.progress?.phase === "verifying" ? "正在核验" : "正在复制") : t.status)}</span>${t.status === "running" ? `<button data-stop="${t.id}" title="停止">${icon("close")}</button>` : ""}</div>`,
+            `<div class="ex-task"><span class="ex-task-icon">${icon(t.status === "completed" ? "check" : "transfer")}</span><div><strong>${esc(t.sources?.length ? t.sources.length + " 项文件" : t.source?.path?.split("/").pop() || "文件传输")}</strong><small>${esc(t.destination?.path || "")}</small></div><span class="ex-spacer"></span><span class="ex-task-result ${t.status === "failed" ? "failed" : ""}" title="${esc(t.error || "")}">${esc(t.status === "completed" ? "已完成 · 核验通过" : t.status === "failed" ? "失败：" + t.error : t.status === "running" ? (t.progress?.phase === "verifying" ? "正在核验" : "正在复制") : { queued: "排队中", cancelling: "等待停止确认", "awaiting-reconciliation": "远端状态待确认", stopped: "已停止", interrupted: "待继续" }[t.status] || t.status)}</span>${t.itemResults?.some((item) => item.status === "completed") && t.status !== "completed" ? `<small>已核验 ${t.itemResults.filter((item) => item.status === "completed").length}/${t.itemResults.length} 项 · 部分成功</small>` : ""}${["queued", "running"].includes(t.status) ? `<button data-stop="${t.id}" title="停止">${icon("close")}</button>` : ""}</div>`,
         )
         .join("");
       tray

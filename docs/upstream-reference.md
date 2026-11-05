@@ -29,3 +29,7 @@ Files 已实际抽查（非完整源码审计）：
 4. 在哪些生成夹具和真实平台上验证了完整流程，哪些平台/故障仍未验证。
 
 本轮只建立文档和阅读入口，没有引入新的依赖、复制上游源码、修改实际文件操作或安装回收站服务。
+
+## A1 补充核对（2026-11-05）
+
+核对 [rclone check](https://rclone.org/commands/rclone_check/)：`--download` 读取两端内容核对，`--one-way` 只要求所选源在目标匹配，不将目标额外文件当作错误。继续直接调用该能力，Dockyard 保存逐项核验结果与队列历史；不将复制命令成功单独视为核验通过。任务层结构化错误的有界重试与 [rclone 内部 retries](https://rclone.org/docs/#retries-int) 分开，SSH/rclone 错误文本不用于猜测自动重试安全性。

@@ -1,4 +1,12 @@
-import { mkdirSync, readFileSync, writeFileSync, renameSync } from "node:fs";
+import {
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+  renameSync,
+  openSync,
+  closeSync,
+  fsyncSync,
+} from "node:fs";
 import path from "node:path";
 export function readJSON(file, fallback) {
   try {
@@ -11,6 +19,18 @@ export function readJSON(file, fallback) {
 export function writeJSON(file, value) {
   mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const temp = file + ".tmp";
-  writeFileSync(temp, JSON.stringify(value, null, 2), { mode: 0o600 });
+  const fd = openSync(temp, "w", 0o600);
+  try {
+    writeFileSync(fd, JSON.stringify(value, null, 2));
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
   renameSync(temp, file);
+  const dir = openSync(path.dirname(file), "r");
+  try {
+    fsyncSync(dir);
+  } finally {
+    closeSync(dir);
+  }
 }
