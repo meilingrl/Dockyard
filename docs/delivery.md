@@ -89,3 +89,23 @@
 已由子代理只读核对当前任务/远端架构，主代理查阅 rclone/Electron/restic 官方接口及部分源实现、Files 的具体文件操作/恢复入口和 Trash 规范，保留明确的已读/未读边界。本轮仅文档变更，不运行业务测试、不修改应用包、不改 Pi 或用户配置、不执行删除/移动。历史计划的“不 push”等描述继续保留为当时事实；现行开发入口为 docs/roadmap.md。
 
 本轮文档已提交 PR #1（https://github.com/meilingrl/Dockyard/pull/1），尚未合并；work/roadmap/pr-body.txt 为 PR 提交正文，提交完成后不再运行依赖，保留复查。
+
+
+## 第一批 A0/A1：持久队列与恢复（2026-11-05）
+
+用户授权合并 PR #1；已合并为 `ca5fcc8c716eaf7b8d871ebc306a0e02098ad54c`。本批在 `feat/task-queue-recovery` 开发。主代理定稿契约与集成验收；queue_engine 负责任务/存储/逐项结果，queue_integration 负责 API/旧远端适配/必要 UI 状态，queue_review 独立检查跨模块。子代理使用局部上下文与明确文件归属，没有加载整段聊天。
+
+实现：串行持久队列、等待取消、运行停止确认、任务幂等提交、独立尝试 ID 与前次记录、逐项目结果、重启恢复和旧远端状态对账。selected-copy 仍调用 rclone copy/copyto/check，保留外层目录名、源文件和已有不同目标。旧远端查询不 launch，新执行使用独立 executionId；不确定结果阻塞后续队列。配置备份凭据使用非秘密 revision，变更后旧备份任务不能串用新密码；restore 需新任务与不存在的新目标。JSON 持久化增加文件和目录 fsync；写入失败暂停调度，回调不抛出未捕获异常。自动重试仅本地结构化 EAGAIN/EBUSY，最多两次，恢复任务及未知 SSH 文本不自动重试。
+
+验证流程：真实 rclone 三批各两文件，第一批完成一项后关闭，记录为 interrupted/queued/queued；重启后第二、第三批及人工继续的第一批完成，源目标 SHA256 一致，先前成功文件 mtime 不变。四项复制在第三项制造冲突，记录 completed/completed/failed/not-started，与磁盘一致，旧目标与所有源保留。覆盖等待取消、API 重放、凭据变化、远端取消确认/完成竞态、存储写入失败；空间故障用隔离写入注入，没有填满真实磁盘。
+
+原生验收：通过 LaunchServices 正常打开 dist 包，Info.plist 的临时 LSEnvironment 仅将 DOCKYARD_DATA 指向 `work/queue-acceptance/state`；未使用用户正式配置。CUA 在文件页选择四个生成文件、复制粘贴进入隔离目标，任务页显示 2/4 部分成功。磁盘复查前两项哈希一致、第三项原目标保留、第四项未执行。首次审查发现并发迟到对账覆盖新尝试及终态仍显示运行阶段，已纳入同一修复轮；最终测试与复核结果见本节后续记录。
+
+边界：本批没有修改或部署 Pi worker，没有 A2 远端选中项目脱离 Mac 能力，没有大文件 A4 压力/硬件断电验证。旧远端缺失连接或 launch 回执丢失且状态无法确认时保守阻塞，尚无补绑连接或自动附着/停止 UI。A3 完整队列与恢复交互仍待开发，本次只接入必要状态和明细。安装输出保持既有 0.2，不把本分支验收包作为用户正式升级。
+
+临时资产：`work/queue-acceptance` 为生成文件、冲突目标和隔离配置，保留复查；系统临时目录 `dockyard-queue-*`、`dockyard-api-*`、`dockyard-files-*`、`dockyard-task-*` 是本批测试夹具；dist 为隔离原生验收包。上述资产不是真实备份，未授权自动清理。原有 `work/ui-tasks.png` 被集成代理的既有 UI 脚本更新；主代理另用 CUA 原生操作验收，不将该脚本代替桌面正常启动证据。
+
+
+最终复核：两项审查问题均修复，补充并发查询与迟到响应的回归，独立限定复核通过。最终 `npm test` 46/46；`npm run package` 成功；最终隔离包局域网声明/签名检查 2/2。正常重开最终包仍读到原 2/4 部分成功记录；终态不再显示正在核验，逐项展开后刷新保持展开。截图在聊天 outputs 的 `Dockyard-A1-部分完成验收.png`。未据此宣称 Pi 实机或数十 GB 验收完成。
+
+实现提交 `d6278ca` 已推送；功能 PR #2：https://github.com/meilingrl/Dockyard/pull/2 ，待合并。`work/queue-acceptance/pr-body.md` 是本次提交正文，提交后不再运行依赖，保留复查。后续入口为 A2/A3，不从头重复 A0/A1。

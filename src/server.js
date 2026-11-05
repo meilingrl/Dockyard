@@ -6,6 +6,7 @@ import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { readJSON, writeJSON } from "./store.js";
 import {
+  endpoint,
   listFiles,
   transfer,
   makeDirectory,
@@ -20,6 +21,7 @@ import {
   validateSelection,
   renameItem,
 } from "./file-operations.js";
+import { remoteStatus } from "./remote.js";
 import { TaskManager } from "./tasks.js";
 import { Backup } from "./backup.js";
 const root = path.resolve(import.meta.dirname, "..");
@@ -39,30 +41,63 @@ export async function startServer({
     password: "",
     apps: [],
   });
+  // A non-secret revision prevents old tasks from silently adopting new credentials.
+  if (!config.credentialRevision) {
+    config.credentialRevision = randomBytes(16).toString("hex");
+    writeJSON(configFile, config);
+  }
   const backup = () => new Backup(dir, config);
-  const tasks = new TaskManager(dir, async (t, options) => {
-    const frozen = t.connection || config;
-    if (t.kind === "selected-copy") return copySelection(frozen, t, options);
-    if (t.kind === "transfer") {
-      if (t.source.device === "pi" && t.destination.device === "pi") {
-        const { remoteTransfer } = await import("./remote.js");
-        return remoteTransfer(frozen, t, options);
+  const busy = () =>
+    tasks
+      .list()
+      .some((t) =>
+        ["queued", "running", "cancelling", "awaiting-reconciliation"].includes(
+          t.status,
+        ),
+      );
+  const taskConfig = (t) => {
+    const remote =
+      t.source?.device === "pi" ||
+      t.destination?.device === "pi" ||
+      t.sources?.some((source) => source.device === "pi");
+    if (remote && !t.connection)
+      throw Error("旧任务缺少连接快照，不能使用当前设备执行");
+    if (
+      ["backup", "restore"].includes(t.kind) &&
+      (!t.credentialRevision ||
+        t.credentialRevision !== config.credentialRevision)
+    )
+      throw Error("备份凭据已变更或旧任务无凭据版本，请重新提交任务");
+    return {
+      ...config,
+      ...t.connection,
+      repository: t.repository ?? config.repository,
+    };
+  };
+  const tasks = new TaskManager(
+    dir,
+    async (t, options) => {
+      const frozen = taskConfig(t);
+      if (t.kind === "selected-copy") return copySelection(frozen, t, options);
+      if (t.kind === "transfer") {
+        if (t.source.device === "pi" && t.destination.device === "pi") {
+          const { remoteTransfer } = await import("./remote.js");
+          return remoteTransfer(frozen, t, options);
+        }
+        return transfer(frozen, t, options);
       }
-      return transfer(frozen, t, options);
-    }
-    if (t.kind === "backup")
-      return new Backup(dir, { ...config, repository: t.repository }).backup(
-        t.source.path,
-        options,
-      );
-    if (t.kind === "restore")
-      return new Backup(dir, { ...config, repository: t.repository }).restore(
-        t.snapshot,
-        t.destination.path,
-        options,
-      );
-    throw new Error("未知任务");
-  });
+      if (t.kind === "backup")
+        return new Backup(dir, frozen).backup(t.source.path, options);
+      if (t.kind === "restore")
+        return new Backup(dir, frozen).restore(
+          t.snapshot,
+          t.destination.path,
+          options,
+        );
+      throw new Error("未知任务");
+    },
+    { reconcile: (t) => remoteStatus(t.connection, t) },
+  );
   await tasks.init();
   const publicConfig = () => {
     const { password, ...publicPart } = config;
@@ -163,8 +198,8 @@ export async function startServer({
       const route = req.method + " " + url.pathname;
       if (route === "GET /api/config") return json(res, publicConfig());
       if (route === "POST /api/config") {
-        if (tasks.list().some((t) => t.status === "running"))
-          throw new Error("任务运行时不能更改连接设置");
+        if (busy())
+          throw new Error("有排队、执行中或待确认任务时不能更改连接设置");
         const next = { ...config };
         for (const k of [
           "host",
@@ -185,8 +220,13 @@ export async function startServer({
           throw new Error("根目录需要绝对路径");
         if (next.apps && !Array.isArray(next.apps))
           throw new Error("应用列表格式错误");
+        if (
+          next.password !== config.password ||
+          next.repository !== config.repository
+        )
+          next.credentialRevision = randomBytes(16).toString("hex");
+        writeJSON(configFile, next);
         config = next;
-        writeJSON(configFile, config);
         monitorCache = null;
         return json(res, publicConfig());
       }
@@ -218,16 +258,36 @@ export async function startServer({
         return json(res, { ok: true });
       }
       if (route === "POST /api/paste") {
-        const frozen = {
+        const previous = tasks.findRequest(body.requestId);
+        const frozen = previous?.connection || {
           host: config.host,
           user: config.user,
           port: Number(config.port),
         };
-        const selection = await validateSelection(frozen, body);
+        const normalize = (value) => {
+          endpoint(value);
+          return {
+            device: value.device,
+            path: path.posix.normalize(value.path),
+          };
+        };
+        const spec = {
+          kind: "selected-copy",
+          requestId: body.requestId,
+          sources: Array.isArray(body.sources)
+            ? body.sources.map(normalize)
+            : body.sources,
+          destination: normalize(body.destination),
+          connection: frozen,
+          clientAttached: true,
+        };
+        if (previous) return json(res, tasks.create(spec), 201);
+        const selection = await validateSelection(frozen, spec);
         return json(
           res,
           tasks.create({
             kind: "selected-copy",
+            requestId: body.requestId,
             sources: selection.sources,
             destination: selection.destination,
             connection: frozen,
@@ -237,8 +297,7 @@ export async function startServer({
         );
       }
       if (route === "POST /api/rename") {
-        if (tasks.list().some((t) => t.status === "running"))
-          throw new Error("任务运行时不能重命名");
+        if (busy()) throw new Error("有排队、执行中或待确认任务时不能重命名");
         return json(res, await renameItem(config, body));
       }
       if (route === "GET /api/monitor") return json(res, await monitor());
@@ -260,22 +319,33 @@ export async function startServer({
           ),
         });
       }
+      if (route === "GET /api/task-state")
+        return json(res, { storageError: tasks.storageError?.message || null });
       if (route === "GET /api/tasks") return json(res, tasks.list());
       if (route === "POST /api/tasks") {
         if (!["transfer", "backup", "restore"].includes(body.kind))
           throw new Error("任务类型无效");
+        const previous = tasks.findRequest(body.requestId);
         const spec = {
           kind: body.kind,
+          requestId: body.requestId,
+          ...(body.kind !== "transfer"
+            ? {
+                credentialRevision:
+                  previous?.credentialRevision || config.credentialRevision,
+              }
+            : {}),
           source: body.source,
           destination: body.destination,
           snapshot: body.snapshot,
-          repository: config.repository,
-          connection: {
+          repository: previous?.repository ?? config.repository,
+          connection: previous?.connection || {
             host: config.host,
             user: config.user,
             port: Number(config.port),
           },
         };
+        if (previous) return json(res, tasks.create(spec), 201);
         if (spec.kind === "transfer") {
           const { validateTransfer } = await import("./engine.js");
           await validateTransfer(config, spec);
@@ -283,7 +353,12 @@ export async function startServer({
         if (spec.kind !== "transfer") backup().env();
         return json(res, tasks.create(spec), 201);
       }
-      if (route === "POST /api/retry") return json(res, tasks.retry(body.id));
+      if (route === "POST /api/reconcile")
+        return json(res, await tasks.reconcile(body.id));
+      if (route === "POST /api/retry") {
+        taskConfig(tasks.get(body.id));
+        return json(res, tasks.retry(body.id));
+      }
       if (route === "POST /api/stop") return json(res, tasks.stop(body.id));
       if (route === "POST /api/backup/init")
         return json(res, await backup().init());

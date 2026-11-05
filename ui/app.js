@@ -40,7 +40,9 @@ const labels = {
   failed: "未完成",
   interrupted: "待继续",
   stopped: "已停止",
-  queued: "等待中",
+  queued: "排队中",
+  cancelling: "正在停止，等待确认",
+  "awaiting-reconciliation": "远端状态待确认",
 };
 let config,
   page = "files",
@@ -143,22 +145,42 @@ async function files() {
 async function overview() {
   await monitorView.mount($("#content"));
 }
+const openTaskDetails = new Set();
 function taskHTML(t) {
   const progress = t.progress || {},
     ratio = progress.totalBytes
       ? Math.min(100, (100 * progress.bytes) / progress.totalBytes)
       : 0;
-  return `<div class="card task"><div class="task-head"><div><span class="task-name">${t.kind === "backup" ? "版本备份" : t.kind === "restore" ? "恢复备份" : "文件传输"}</span> <span class="status ${t.status}">${labels[t.status] || t.status}</span></div><div class="task-actions">${t.status === "running" ? `<button data-stop="${t.id}">停止</button>` : ""}${["failed", "stopped", "interrupted"].includes(t.status) && t.kind !== "restore" ? `<button data-retry="${t.id}">继续 / 重试</button>` : ""}</div></div><div class="task-path">${esc(t.sources?.map((s) => s.path).join(" · ") || t.source?.path || t.snapshot || "")}<br>↓ ${esc(t.destination?.path || t.repository || "备份仓库")}</div>${t.status === "running" ? `<div class="bar"><i style="width:${ratio}%"></i></div>` : ""}<div class="task-meta"><span>${date(t.createdAt)}</span><span>${t.status === "completed" ? (["transfer", "selected-copy"].includes(t.kind) ? "内容核验通过" : t.kind === "restore" ? "恢复并核验完成" : "快照已保存") : progress.phase === "verifying" ? "正在核验内容" : progress.phase === "copying" ? "正在复制" : ""}</span><span>${progress.bytes ? bytes(progress.bytes) : ""}${progress.speed ? " · " + bytes(progress.speed) + "/s" : ""}</span><span>${progress.remote ? "树莓派本机执行" : ""}</span></div>${t.error ? `<div class="task-error">${esc(t.error)}</div>` : ""}${t.logs?.length ? `<details><summary>查看执行日志</summary><pre>${esc(t.logs.join("\n"))}</pre></details>` : ""}</div>`;
+  return `<div class="card task"><div class="task-head"><div><span class="task-name">${t.kind === "backup" ? "版本备份" : t.kind === "restore" ? "恢复备份" : "文件传输"}</span> <span class="status ${t.status}">${labels[t.status] || t.status}</span></div><div class="task-actions">${["queued", "running"].includes(t.status) ? `<button data-stop="${t.id}">${t.status === "queued" ? "取消排队" : "停止"}</button>` : ""}${t.status === "awaiting-reconciliation" ? `<button data-reconcile="${t.id}">查询远端状态</button>` : ""}${["failed", "stopped", "interrupted"].includes(t.status) && t.kind !== "restore" ? `<button data-retry="${t.id}">继续 / 重试</button>` : ""}</div></div><div class="task-path">${esc(t.sources?.map((s) => s.path).join(" · ") || t.source?.path || t.snapshot || "")}<br>↓ ${esc(t.destination?.path || t.repository || "备份仓库")}</div>${t.status === "running" ? `<div class="bar"><i style="width:${ratio}%"></i></div>` : ""}<div class="task-meta"><span>${date(t.createdAt)}</span><span>${t.status === "completed" ? (["transfer", "selected-copy"].includes(t.kind) ? "内容核验通过" : t.kind === "restore" ? "恢复并核验完成" : "快照已保存") : t.status === "running" ? (progress.phase === "verifying" ? "正在核验内容" : progress.phase === "copying" ? "正在复制" : "正在执行") : esc(labels[t.status] || t.status)}</span><span>${progress.bytes ? bytes(progress.bytes) : ""}${t.status === "running" && progress.speed ? " · " + bytes(progress.speed) + "/s" : ""}</span><span>${progress.remote ? "执行端：树莓派" : ""}</span></div>${t.error ? `<div class="task-error">${esc(t.error)}</div>` : ""}${t.itemResults?.length ? `<details data-task-details="${esc(t.id)}:items"${openTaskDetails.has(t.id + ":items") ? " open" : ""}><summary>逐项结果：${t.itemResults.filter((item) => item.status === "completed").length} / ${t.itemResults.length} 项已核验${t.status !== "completed" && t.itemResults.some((item) => item.status === "completed") ? "（部分成功，已复制内容保留）" : ""}</summary>${t.itemResults.map((item) => `<p>${esc({ "not-started": "未执行", running: "处理中", completed: "已核验", failed: "失败" }[item.status] || item.status)} · ${esc(item.source?.path || item.source)} → ${esc(item.target?.path || item.target)}${item.error ? `<br>${esc(item.error)}` : ""}</p>`).join("")}</details>` : ""}${t.logs?.length ? `<details data-task-details="${esc(t.id)}:logs"${openTaskDetails.has(t.id + ":logs") ? " open" : ""}><summary>查看执行日志</summary><pre>${esc(t.logs.join("\n"))}</pre></details>` : ""}</div>`;
 }
 async function tasksPage(seq) {
-  const rows = await api("tasks");
+  const [rows, state] = await Promise.all([api("tasks"), api("task-state")]);
   if (seq !== generation) return;
+  // Capture the latest open/closed state immediately before replacing the cards.
+  document.querySelectorAll("details[data-task-details]").forEach((details) => {
+    if (details.open) openTaskDetails.add(details.dataset.taskDetails);
+    else openTaskDetails.delete(details.dataset.taskDetails);
+  });
   $("#content").innerHTML =
-    `<div class="section-head" style="margin-top:0"><h2>${rows.length} 项任务</h2><span>任务记录保存在本机</span></div>${rows.length ? rows.map(taskHTML).join("") : '<div class="card empty"><strong>还没有任务</strong>在文件中选中项目，复制后进入目标目录粘贴。</div>'}`;
+    `${state.storageError ? `<div class="error-inline">任务记录保存失败，队列已暂停：${esc(state.storageError.message || state.storageError)}</div>` : ""}<div class="section-head" style="margin-top:0"><h2>${rows.length} 项任务</h2><span>任务记录保存在本机</span></div>${rows.length ? rows.map(taskHTML).join("") : '<div class="card empty"><strong>还没有任务</strong>在文件中选中项目，复制后进入目标目录粘贴。</div>'}`;
+  document.querySelectorAll("details[data-task-details]").forEach((details) => {
+    details.addEventListener("toggle", () => {
+      if (!details.isConnected) return;
+      if (details.open) openTaskDetails.add(details.dataset.taskDetails);
+      else openTaskDetails.delete(details.dataset.taskDetails);
+    });
+  });
   document.querySelectorAll("[data-stop]").forEach(
     (b) =>
       (b.onclick = action(async () => {
         await api("stop", { id: b.dataset.stop });
+        await tasksPage(seq);
+      })),
+  );
+  document.querySelectorAll("[data-reconcile]").forEach(
+    (b) =>
+      (b.onclick = action(async () => {
+        await api("reconcile", { id: b.dataset.reconcile });
         await tasksPage(seq);
       })),
   );
@@ -187,6 +209,7 @@ async function backupPage(seq) {
       async () => {
         await api("tasks", {
           kind: "backup",
+          requestId: crypto.randomUUID(),
           source: { device: "local", path: $("#backup-source").value },
         });
         await navigate("tasks");
@@ -214,6 +237,7 @@ async function backupPage(seq) {
             async () => {
               await api("tasks", {
                 kind: "restore",
+                requestId: crypto.randomUUID(),
                 snapshot: b.dataset.restore,
                 destination: {
                   device: "local",

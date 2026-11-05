@@ -46,14 +46,25 @@ if (!app.requestSingleInstanceLock()) {
     if (!service || quitting) return;
     event.preventDefault();
     (async () => {
-      if (service.tasks.list().some((t) => t.status === "running")) {
+      if (
+        service.tasks
+          .list()
+          .some((t) =>
+            [
+              "queued",
+              "running",
+              "cancelling",
+              "awaiting-reconciliation",
+            ].includes(t.status),
+          )
+      ) {
         const answer = await dialog.showMessageBox(window, {
           type: "question",
-          buttons: ["继续运行", "停止本机任务并退出"],
+          buttons: ["继续运行", "退出并保留队列"],
           defaultId: 0,
-          message: "仍有任务正在执行",
+          message: "仍有未结束的任务",
           detail:
-            "选中文件复制需要本机保持运行，退出后可重试；旧版远端独立目录任务仍继续运行。",
+            "退出会中断本机正在执行的任务，重新打开后需手动继续；排队任务保留并在重开后执行。远端独立任务可能继续运行，状态未知时会暂停队列等待查询确认。",
         });
         if (answer.response === 0) return;
       }

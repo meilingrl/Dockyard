@@ -101,81 +101,133 @@ export async function validateSelection(c, t) {
 export async function copySelection(
   c,
   t,
-  { signal, onProgress = () => {}, onLog = () => {} } = {},
+  {
+    signal,
+    onProgress = () => {},
+    onLog = () => {},
+    onItemResult = () => {},
+  } = {},
 ) {
-  const { items } = await validateSelection(c, t),
-    env = environment(c);
+  if (!Array.isArray(t.sources) || !t.sources.length || t.sources.length > 1000)
+    throw new Error("请选择 1–1000 个文件或目录");
+  endpoint(t.destination);
+  const names = new Set();
+  const items = t.sources.map((raw, index) => {
+    const source = normalized(raw),
+      name = path.posix.basename(source.path);
+    if (names.has(name))
+      throw new Error("所选项目存在重名，无法粘贴到同一目录");
+    names.add(name);
+    return {
+      index,
+      source,
+      target: {
+        device: t.destination.device,
+        path: path.posix.join(t.destination.path, name),
+      },
+      status: "not-started",
+    };
+  });
+  for (const item of items) onItemResult({ ...item });
+  const env = environment(c);
   const log = (line) => {
+    let j;
     try {
-      const j = JSON.parse(line);
-      if (j.stats) onProgress({ phase: "copying", ...j.stats });
-      if (j.level === "error" || j.level === "warning") onLog(j.msg || line);
+      j = JSON.parse(line);
     } catch {
       onLog(line);
+      return;
     }
+    if (j.stats) onProgress({ phase: "copying", ...j.stats });
+    if (j.level === "error" || j.level === "warning") onLog(j.msg || line);
   };
   for (let index = 0; index < items.length; index++) {
-    const { source, target, directory } = items[index];
-    onProgress({
-      phase: "copying",
-      item: index + 1,
-      items: items.length,
-      name: path.posix.basename(source.path),
-    });
-    // Existing destination objects are never deliberately replaced. Verification
-    // below rejects differing content even if size/mtime or remote hashes agree.
-    await run(
-      binary("rclone"),
-      [
-        directory ? "copy" : "copyto",
-        endpoint(source),
-        endpoint(target),
-        "--ignore-existing",
+    if (signal?.aborted) throw new Error("任务已停止");
+    const item = items[index];
+    item.status = "running";
+    onItemResult({ ...item });
+    try {
+      const { items: validated } = await validateSelection(c, {
+        sources: [item.source],
+        destination: t.destination,
+      });
+      const { source, target, directory } = validated[0];
+      onProgress({
+        phase: "copying",
+        item: index + 1,
+        items: items.length,
+        name: path.posix.basename(source.path),
+      });
+      // Existing destination objects are never deliberately replaced. Verification
+      // below rejects differing content even if size/mtime or remote hashes agree.
+      await run(
+        binary("rclone"),
+        [
+          directory ? "copy" : "copyto",
+          endpoint(source),
+          endpoint(target),
+          "--ignore-existing",
+          "--links",
+          ...(directory ? ["--create-empty-src-dirs"] : []),
+          "--transfers",
+          "2",
+          "--checkers",
+          "4",
+          "--retries",
+          "2",
+          "--stats",
+          "1s",
+          "--stats-log-level",
+          "NOTICE",
+          "--use-json-log",
+        ],
+        { env, signal, onLine: log },
+      );
+      onProgress({ phase: "verifying" });
+      const args = [
+        "check",
+        endpoint(
+          directory
+            ? source
+            : { ...source, path: path.posix.dirname(source.path) },
+        ),
+        endpoint(
+          directory
+            ? target
+            : { ...target, path: path.posix.dirname(target.path) },
+        ),
+        "--one-way",
+        "--download",
         "--links",
-        ...(directory ? ["--create-empty-src-dirs"] : []),
-        "--transfers",
-        "2",
         "--checkers",
-        "4",
-        "--retries",
         "2",
-        "--stats",
-        "1s",
-        "--stats-log-level",
-        "NOTICE",
-        "--use-json-log",
-      ],
-      { env, signal, onLine: log },
-    );
-    onProgress({ phase: "verifying" });
-    const args = [
-      "check",
-      endpoint(
-        directory
-          ? source
-          : { ...source, path: path.posix.dirname(source.path) },
-      ),
-      endpoint(
-        directory
-          ? target
-          : { ...target, path: path.posix.dirname(target.path) },
-      ),
-      "--one-way",
-      "--download",
-      "--links",
-      "--checkers",
-      "2",
-    ];
-    // raw list treats whitespace and # literally, without selecting siblings.
-    if (!directory) args.push("--files-from-raw", "-");
-    await run(binary("rclone"), args, {
-      env,
-      signal,
-      onLine: onLog,
-      ...(!directory ? { input: path.posix.basename(source.path) + "\n" } : {}),
-    });
+      ];
+      // raw list treats whitespace and # literally, without selecting siblings.
+      if (!directory) args.push("--files-from-raw", "-");
+      await run(binary("rclone"), args, {
+        env,
+        signal,
+        onLine: onLog,
+        ...(!directory
+          ? { input: path.posix.basename(source.path) + "\n" }
+          : {}),
+      });
+      item.status = "completed";
+      onItemResult({ ...item });
+    } catch (error) {
+      item.status = "failed";
+      item.error = error.message;
+      if (error.code) item.errorCode = error.code;
+      onItemResult({ ...item });
+      throw error;
+    }
   }
-  return { verified: true, count: items.length, clientAttached: true };
+  return {
+    verified: true,
+    count: items.length,
+    clientAttached: true,
+    itemResults: items,
+  };
 }
 
 // Both platforms expose atomic no-replace rename; no check-then-rename fallback.

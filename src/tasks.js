@@ -1,25 +1,102 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { readJSON, writeJSON } from "./store.js";
+const active = new Set(["running", "cancelling"]);
+const terminal = new Set(["completed", "failed", "stopped", "interrupted"]);
+const owner = (t) =>
+  t.kind === "transfer" &&
+  t.source?.device === "pi" &&
+  t.destination?.device === "pi"
+    ? "remote"
+    : "local";
+const now = () => new Date().toISOString();
+function freezeSnapshot(value) {
+  if (value && typeof value === "object") {
+    for (const child of Object.values(value)) freezeSnapshot(child);
+    Object.freeze(value);
+  }
+  return value;
+}
+function canonical(value) {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (value && typeof value === "object")
+    return Object.fromEntries(
+      Object.keys(value)
+        .sort()
+        .filter((k) => value[k] !== undefined)
+        .map((k) => [k, canonical(value[k])]),
+    );
+  return value;
+}
 export class TaskManager {
-  constructor(dir, execute) {
+  constructor(
+    dir,
+    execute,
+    { reconcile, write = writeJSON, retryDelayMs = 250 } = {},
+  ) {
     this.file = path.join(dir, "tasks.json");
     this.execute = execute;
+    this.reconcileRemote = reconcile;
+    this.write = write;
+    this.retryDelayMs = retryDelayMs;
     this.tasks = [];
     this.pending = new Map();
+    this.reconciliations = new Map();
     this.controllers = new Map();
+    this.waiters = new Set();
+    this.closed = false;
   }
   async init() {
     this.tasks = readJSON(this.file, []);
-    for (const t of this.tasks)
-      if (["running", "queued"].includes(t.status)) {
+    for (const t of this.tasks) {
+      t.executionOwner = owner(t);
+      t.attempts ||= 0;
+      t.attemptHistory ||= [];
+      t.logs ||= [];
+      t.progress ||= {};
+      t.itemResults ||= [];
+      if (t.executionOwner === "remote") t.executionId ||= t.id;
+      if (
+        t.executionOwner === "remote" &&
+        (active.has(t.status) ||
+          t.status === "interrupted" ||
+          t.status === "awaiting-reconciliation" ||
+          (t.schemaVersion !== 1 && ["failed", "stopped"].includes(t.status)))
+      ) {
+        t.status = "awaiting-reconciliation";
+        t.error = "等待执行端确认状态，尚未重新启动";
+      } else if (active.has(t.status)) {
         t.status = "interrupted";
-        t.error = "客户端已重新启动，点击继续重新检查并执行";
+        t.endedAt = now();
+        t.error = "客户端已重新启动，请继续重新检查并执行";
       }
+      t.schemaVersion = 1;
+    }
     this.save();
+    for (const t of this.tasks.filter(
+      (t) => t.status === "awaiting-reconciliation",
+    ))
+      await this.reconcile(t.id);
+    this.schedule();
+  }
+  notify() {
+    for (const resolve of this.waiters) resolve();
+    this.waiters.clear();
   }
   save() {
-    writeJSON(this.file, this.tasks);
+    if (this.storageError) throw this.storageError;
+    try {
+      this.write(this.file, this.tasks);
+    } catch (e) {
+      this.storageError = e;
+      for (const [id, c] of this.controllers) {
+        this.get(id).storageError = e.message;
+        c.abort("storage-error");
+      }
+      this.notify();
+      throw e;
+    }
+    this.notify();
   }
   list() {
     return [...this.tasks].reverse();
@@ -29,86 +106,381 @@ export class TaskManager {
     if (!t) throw new Error("任务不存在");
     return t;
   }
+  checkWritable() {
+    if (this.storageError) throw this.storageError;
+    if (this.closed) throw new Error("任务队列已关闭");
+  }
+  transaction(t, update) {
+    this.checkWritable();
+    const before = structuredClone(t);
+    update();
+    try {
+      this.save();
+    } catch (e) {
+      for (const k of Object.keys(t)) delete t[k];
+      Object.assign(t, before);
+      throw e;
+    }
+  }
+  nextOrder() {
+    return Math.max(0, ...this.tasks.map((t) => t.queueOrder || 0)) + 1;
+  }
+  findRequest(requestId) {
+    return requestId
+      ? this.tasks.find((t) => t.requestId === requestId)
+      : undefined;
+  }
+  lookupRequest(spec) {
+    if (!spec.requestId) return null;
+    const existing = this.tasks.find((t) => t.requestId === spec.requestId);
+    if (
+      existing &&
+      existing.requestFingerprint !== JSON.stringify(canonical(spec))
+    )
+      throw new Error("请求标识已用于不同任务");
+    return existing || null;
+  }
   create(spec) {
-    if (this.tasks.some((t) => t.status === "running"))
-      throw new Error("已有任务运行中，请等待完成或停止后再开始");
+    this.checkWritable();
+    if (
+      spec.requestId !== undefined &&
+      (typeof spec.requestId !== "string" ||
+        !spec.requestId ||
+        spec.requestId.length > 200)
+    )
+      throw new Error("请求标识无效");
+    const fingerprint = JSON.stringify(canonical(spec));
+    const existing =
+      spec.requestId && this.tasks.find((t) => t.requestId === spec.requestId);
+    if (existing) {
+      if (existing.requestFingerprint !== fingerprint)
+        throw new Error("请求标识已用于不同任务");
+      return existing;
+    }
     const t = {
-      ...spec,
+      ...structuredClone(spec),
       id: randomUUID(),
       status: "queued",
-      createdAt: new Date().toISOString(),
+      schemaVersion: 1,
+      executionOwner: owner(spec),
+      createdAt: now(),
+      queuedAt: now(),
+      queueOrder: this.nextOrder(),
       logs: [],
       progress: {},
+      itemResults: [],
       attempts: 0,
+      attemptHistory: [],
+      requestFingerprint: fingerprint,
     };
     this.tasks.push(t);
-    this.save();
-    this.start(t);
+    try {
+      this.save();
+    } catch (e) {
+      this.tasks.pop();
+      throw e;
+    }
+    this.schedule();
     return t;
+  }
+  schedule() {
+    if (this.scheduled || this.closed || this.storageError || !this.execute)
+      return;
+    this.scheduled = true;
+    queueMicrotask(() => {
+      this.scheduled = false;
+      this.drain();
+    });
+  }
+  drain() {
+    if (
+      this.closed ||
+      this.storageError ||
+      this.pending.size ||
+      this.tasks.some((t) => t.status === "awaiting-reconciliation")
+    )
+      return;
+    const t = this.tasks
+      .filter((t) => t.status === "queued")
+      .sort((a, b) => (a.queueOrder || 0) - (b.queueOrder || 0))[0];
+    if (!t) return;
+    if (t.nextAttemptAt && Date.parse(t.nextAttemptAt) > Date.now()) {
+      clearTimeout(this.timer);
+      this.timer = setTimeout(
+        () => this.schedule(),
+        Date.parse(t.nextAttemptAt) - Date.now(),
+      );
+      return;
+    }
+    try {
+      this.start(t);
+    } catch {
+      /* save() latches storage failure and prevents dispatch. */
+    }
+  }
+  archive(t) {
+    if (t.attemptId || t.attempts)
+      t.attemptHistory.push(
+        structuredClone(
+          Object.fromEntries(
+            [
+              "attemptId",
+              "executionId",
+              "status",
+              "startedAt",
+              "endedAt",
+              "error",
+              "result",
+              "progress",
+              "logs",
+              "itemResults",
+            ]
+              .filter((k) => t[k] !== undefined)
+              .map((k) => [k, t[k]]),
+          ),
+        ),
+      );
+    for (const k of [
+      "attemptId",
+      "executionId",
+      "startedAt",
+      "endedAt",
+      "error",
+      "result",
+      "nextAttemptAt",
+    ])
+      delete t[k];
+    t.progress = {};
+    t.logs = [];
+    t.itemResults = [];
   }
   start(t) {
     const controller = new AbortController();
+    this.transaction(t, () => {
+      t.status = "running";
+      t.startedAt = now();
+      t.attempts++;
+      t.attemptId = randomUUID();
+      t.executionId = t.attemptId;
+      delete t.error;
+      delete t.endedAt;
+      delete t.result;
+      delete t.nextAttemptAt;
+    });
     this.controllers.set(t.id, controller);
-    t.status = "running";
-    t.startedAt = new Date().toISOString();
-    t.attempts++;
-    t.error = null;
-    this.save();
-    const p = (async () => {
+    const update = (fn) => {
+      if (this.storageError) return;
       try {
-        const result = await this.execute(t, {
-          signal: controller.signal,
-          onProgress: (p) => {
-            t.progress = { ...t.progress, ...p };
-            this.save();
-          },
-          onLog: (line) => {
-            t.logs.push(String(line).slice(0, 2000));
-            t.logs = t.logs.slice(-60);
-            this.save();
-          },
-        });
-        t.result = result;
-        t.status = controller.signal.aborted ? "stopped" : "completed";
-      } catch (e) {
-        t.status = controller.signal.aborted
-          ? controller.signal.reason === "detach" &&
-            t.source?.device === "pi" &&
-            t.destination?.device === "pi"
-            ? "interrupted"
-            : "stopped"
-          : "failed";
-        t.error = e.message;
-      } finally {
-        t.endedAt = new Date().toISOString();
-        this.controllers.delete(t.id);
+        fn();
         this.save();
+      } catch {
+        /* Never throw from engine EventEmitter callbacks. */
       }
-    })();
+    };
+    // Execute on a later microtask so the running slot exists even for immediate results.
+    const p = Promise.resolve()
+      .then(async () => {
+        let failure;
+        try {
+          if (t.executionOwner === "remote" && !t.connection)
+            throw new Error(
+              "旧任务缺少原连接，队列已暂停；需补回原 host/user/port 后对账，创建新任务不能解除此阻塞",
+            );
+          const result = await this.execute(t, {
+            signal: controller.signal,
+            onProgress: (p) =>
+              update(() => {
+                t.progress = { ...t.progress, ...p };
+              }),
+            onLog: (line) =>
+              update(() => {
+                t.logs = [...t.logs, String(line).slice(0, 2000)].slice(-60);
+              }),
+            onItemResult: (item) =>
+              update(() => {
+                t.itemResults[item.index] = structuredClone(item);
+              }),
+          });
+          if (this.storageError) throw this.storageError;
+          if (controller.signal.aborted && t.executionOwner === "local")
+            t.status =
+              controller.signal.reason === "detach" ? "interrupted" : "stopped";
+          else if (
+            controller.signal.aborted &&
+            t.executionOwner === "remote" &&
+            !["completed", "stopped"].includes(result?.remoteStatus)
+          )
+            t.status = "awaiting-reconciliation";
+          else {
+            t.result = result;
+            t.status =
+              result?.remoteStatus === "stopped" ? "stopped" : "completed";
+          }
+        } catch (e) {
+          failure = e;
+          t.error = e.message;
+          if (t.executionOwner === "remote")
+            t.status = terminal.has(e.remoteStatus)
+              ? e.remoteStatus
+              : "awaiting-reconciliation";
+          else
+            t.status = controller.signal.aborted
+              ? controller.signal.reason === "detach" ||
+                controller.signal.reason === "storage-error"
+                ? "interrupted"
+                : "stopped"
+              : "failed";
+        }
+        if (this.storageError) {
+          t.status =
+            t.executionOwner === "remote"
+              ? "awaiting-reconciliation"
+              : "interrupted";
+          t.storageError = this.storageError.message;
+          return;
+        }
+        t.endedAt = now();
+        try {
+          this.save();
+          if (
+            !this.closed &&
+            !controller.signal.aborted &&
+            t.executionOwner === "local" &&
+            t.kind !== "restore" &&
+            ["EAGAIN", "EBUSY"].includes(failure?.code) &&
+            (t.autoRetries || 0) < 2
+          ) {
+            this.transaction(t, () => {
+              this.archive(t);
+              t.autoRetries = (t.autoRetries || 0) + 1;
+              t.status = "queued";
+              t.queuedAt = now();
+              t.nextAttemptAt = new Date(
+                Date.now() + this.retryDelayMs,
+              ).toISOString();
+            });
+          }
+        } catch {
+          t.status =
+            t.executionOwner === "remote"
+              ? "awaiting-reconciliation"
+              : "interrupted";
+          delete t.result;
+          t.storageError = this.storageError?.message;
+        }
+      })
+      .finally(() => {
+        this.controllers.delete(t.id);
+        this.pending.delete(t.id);
+        this.notify();
+        this.schedule();
+      });
     this.pending.set(t.id, p);
-    p.finally(() => this.pending.delete(t.id));
     return t;
   }
   retry(id) {
     const t = this.get(id);
+    this.checkWritable();
+    if (t.kind === "restore")
+      throw new Error("恢复任务必须选择新的空目标目录重新创建");
+    if (t.status === "queued" || active.has(t.status)) return t;
     if (!["failed", "interrupted", "stopped"].includes(t.status))
-      throw new Error("此任务无需继续");
-    if (this.tasks.some((x) => x.status === "running"))
-      throw new Error("请先等待当前任务结束");
-    return this.start(t);
+      throw new Error("此任务需先确认执行端状态或无需继续");
+    if (t.executionOwner === "remote" && !t.connection)
+      throw new Error(
+        "旧任务缺少原连接，队列已暂停；需补回原 host/user/port 后对账，创建新任务不能解除此阻塞",
+      );
+    this.transaction(t, () => {
+      this.archive(t);
+      t.status = "queued";
+      t.queuedAt = now();
+      t.queueOrder = this.nextOrder();
+      t.autoRetries = 0;
+    });
+    this.schedule();
+    return t;
   }
   stop(id) {
+    const t = this.get(id);
+    this.checkWritable();
+    if (t.status === "stopped" || t.status === "cancelling") return t;
+    if (t.status === "queued") {
+      this.transaction(t, () => {
+        t.status = "stopped";
+        t.endedAt = now();
+      });
+      return t;
+    }
     const c = this.controllers.get(id);
-    if (!c) throw new Error("任务未运行");
-    c.abort();
-    return this.get(id);
+    if (!c) throw new Error("任务未运行或执行端状态尚未确认");
+    this.transaction(t, () => {
+      t.status = "cancelling";
+    });
+    c.abort("cancel");
+    return t;
+  }
+  async reconcile(id) {
+    const t = this.get(id);
+    if (t.status !== "awaiting-reconciliation") return t;
+    this.checkWritable();
+    if (this.reconciliations.has(id)) return this.reconciliations.get(id);
+    const snapshot = freezeSnapshot(structuredClone(t));
+    const pending = Promise.resolve()
+      .then(async () => {
+        let state;
+        try {
+          if (!snapshot.connection)
+            throw new Error(
+              "旧任务缺少原连接，队列已暂停；需补回原 host/user/port 后对账，创建新任务不能解除此阻塞",
+            );
+          if (!this.reconcileRemote)
+            throw new Error("执行端状态尚未确认，请重新连接后检查");
+          state = await this.reconcileRemote(snapshot);
+        } catch (e) {
+          state = { status: "unknown", error: e.message };
+        }
+        // A response belongs only to the observed attempt, never its successor.
+        if (
+          this.closed ||
+          t.status !== "awaiting-reconciliation" ||
+          t.executionId !== snapshot.executionId ||
+          t.attemptId !== snapshot.attemptId
+        )
+          return t;
+        this.transaction(t, () => {
+          if (terminal.has(state.status)) {
+            t.status = state.status;
+            t.endedAt = now();
+            if (state.result !== undefined) t.result = state.result;
+            delete t.error;
+          }
+          if (state.error) t.error = state.error;
+          if (state.progress) t.progress = { ...t.progress, ...state.progress };
+        });
+        this.schedule();
+        return t;
+      })
+      .finally(() => {
+        if (this.reconciliations.get(id) === pending)
+          this.reconciliations.delete(id);
+      });
+    this.reconciliations.set(id, pending);
+    return pending;
   }
   async wait(id) {
-    await this.pending.get(id);
-    return this.get(id);
+    while (true) {
+      if (this.storageError) throw this.storageError;
+      const t = this.get(id);
+      if (!this.pending.has(id) && t.status !== "queued") return t;
+      if (this.closed && !this.pending.has(id)) return t;
+      await new Promise((resolve) => this.waiters.add(resolve));
+    }
   }
   async shutdown() {
+    this.closed = true;
+    clearTimeout(this.timer);
     for (const c of this.controllers.values()) c.abort("detach");
     await Promise.allSettled([...this.pending.values()]);
+    this.notify();
   }
 }
