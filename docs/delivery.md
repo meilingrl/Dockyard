@@ -87,3 +87,5 @@
 新增 AGENTS.md、docs/roadmap.md、docs/upstream-reference.md，记录用户关于分块委派、精简上下文、主代理协调跨模块依赖、按数据损失风险测试、生成隔离夹具验收及优先复用开源实现的要求。下一批先统一持久任务/远端执行契约，再做队列、Pi 独立复制和 UI 恢复反馈；删除/移动在可恢复方案与恢复实测之后实施。
 
 已由子代理只读核对当前任务/远端架构，主代理查阅 rclone/Electron/restic 官方接口及部分源实现、Files 的具体文件操作/恢复入口和 Trash 规范，保留明确的已读/未读边界。本轮仅文档变更，不运行业务测试、不修改应用包、不改 Pi 或用户配置、不执行删除/移动。历史计划的“不 push”等描述继续保留为当时事实；现行开发入口为 docs/roadmap.md。
+
+本轮文档已提交 PR #1（https://github.com/meilingrl/Dockyard/pull/1），尚未合并；work/roadmap/pr-body.txt 为 PR 提交正文，提交完成后不再运行依赖，保留复查。
