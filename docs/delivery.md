@@ -126,3 +126,5 @@
 临时资产：work/a2-a3-acceptance 为本批生成源、冲突目标和隔离状态，保留复查；系统临时 dockyard-v2-*、dockyard-reconnect-* 等为生成 worker 夹具。截图在聊天 outputs 的 Dockyard-A3-任务结果.png。dist 为开发打包产物，不是已发布升级；无用户资产清理。
 
 最终构建 `npm run package` 成功，局域网声明与签名检查 2/2。Mac CUA 验收后最终额外修改仅为 worker 取消竞态与对应后端回归；UI 代码未变化，最终包已重新生成。真实 Pi 不可达，功能 PR 保持草稿，待部署/实机闭环后转为可合并。
+
+实现提交 `e827c03` 已推送，草稿 PR #3：https://github.com/meilingrl/Dockyard/pull/3 。work/a2-a3-acceptance/pr-body.md 为提交正文，提交后不再有运行依赖，保留复查。设备可达后从此 PR 的 Pi 实机验收继续，不重做已完成的本机开发。
