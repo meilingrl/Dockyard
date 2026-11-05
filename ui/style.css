@@ -616,3 +616,118 @@ dialog h2 {
     font-size: 28px;
   }
 }
+
+/* File operation details: stable rows, explicit progress and recovery. */
+.task-group > h3 {
+  font-size: 13px;
+  margin: 22px 0 10px;
+  color: #586578;
+}
+.task-group > h3 span {
+  margin-left: 7px;
+  color: #8b94a1;
+  font-weight: 400;
+}
+.task {
+  scroll-margin: 20px;
+}
+.task:focus {
+  outline: 2px solid #8daee4;
+  outline-offset: 2px;
+}
+.task-head {
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.task-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.task-progress p,
+.task-guidance,
+.task-partial {
+  font-size: 12px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+.task-progress small {
+  font-size: 11px;
+  color: #7c8695;
+}
+.task-guidance {
+  padding: 10px 12px;
+  background: #f6f7fa;
+  border-left: 3px solid #a9b9d0;
+  margin: 12px 0;
+}
+.task-conflict-path {
+  margin-top: 6px;
+  color: #775f47;
+  user-select: text;
+}
+.task-partial {
+  color: #79633c;
+}
+.task-success {
+  font-size: 12px;
+  color: #4c7d66;
+}
+.task details {
+  border-top: 1px solid #e9edf2;
+  margin-top: 12px;
+  padding-top: 10px;
+}
+.task summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: #56677e;
+}
+.task-items {
+  list-style: none;
+  padding: 0;
+  margin: 10px 0;
+}
+.task-items li {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 9px 0;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.task-items li > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.task-items .status {
+  flex-shrink: 0;
+}
+.task-items p {
+  margin: 6px 0 0;
+  color: #79633c;
+}
+.task-attempt {
+  border-left: 2px solid #e4e9f0;
+  padding-left: 14px;
+  margin: 18px 0;
+}
+.task-attempt h4 {
+  font-size: 12px;
+  margin: 0;
+}
+.task pre {
+  max-height: 260px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.status.queued {
+  background: #eef2f8;
+  color: #68788f;
+}
+.status.cancelling,
+.status.awaiting-reconciliation {
+  background: #fff2df;
+  color: #8b6639;
+}

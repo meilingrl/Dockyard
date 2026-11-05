@@ -918,3 +918,51 @@ body:not(.explorer-open) .titlebar {
 .mon-root {
   min-height: 0 !important;
 }
+
+#ex-transfer {
+  max-height: 205px;
+  flex-shrink: 0;
+}
+.ex-task-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 11px;
+  color: #7b8491;
+  padding: 5px 0;
+}
+.ex-task-heading button {
+  font-size: 11px;
+  padding: 3px 7px;
+}
+.ex-task {
+  gap: 10px;
+  padding: 5px 0;
+}
+.ex-task .ex-task-link {
+  text-align: left;
+  min-width: 100px;
+  max-width: 26%;
+  background: transparent;
+  border: 0;
+}
+.ex-task-summary {
+  min-width: 0;
+  flex: 1;
+}
+.ex-task-summary .ex-task-result {
+  display: block;
+  max-width: none;
+}
+.ex-task-summary small {
+  max-width: none;
+}
+.ex-task-actions {
+  display: flex;
+  gap: 5px;
+  flex-shrink: 0;
+}
+.ex-task-actions button {
+  padding: 4px 7px;
+  font-size: 10px;
+}

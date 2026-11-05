@@ -1,5 +1,21 @@
 import { icon, fileIcon } from "./icons.js";
-export function createExplorer({ api, esc, bytes, notify, dialog, config }) {
+import {
+  taskStatus,
+  taskTitle,
+  taskProgress,
+  taskActions,
+  patchHTML,
+} from "./tasks.js";
+export function createExplorer({
+  api,
+  esc,
+  bytes,
+  notify,
+  dialog,
+  config,
+  openTask,
+  taskAction,
+}) {
   const initial = () =>
     [
       { device: "local", path: config().localRoot },
@@ -289,13 +305,16 @@ export function createExplorer({ api, esc, bytes, notify, dialog, config }) {
     chrome();
     load();
   }
-  async function load() {
+  async function load({ preserve = false } = {}) {
     const t = tab(),
       id = ++request;
-    t.rows = [];
+    const scroll = $("#ex-files").scrollTop;
     t.loading = true;
-    t.selected.clear();
-    $("#ex-files").innerHTML = '<div class="ex-empty">正在读取目录…</div>';
+    if (!preserve) {
+      t.rows = [];
+      t.selected.clear();
+      $("#ex-files").innerHTML = '<div class="ex-empty">正在读取目录…</div>';
+    }
     updateControls();
     try {
       const result = await api(
@@ -306,8 +325,14 @@ export function createExplorer({ api, esc, bytes, notify, dialog, config }) {
       );
       if (!live || id !== request || t !== tab()) return;
       t.rows = result;
+      t.selected = new Set(
+        [...t.selected].filter((name) =>
+          result.some((row) => row.Name === name),
+        ),
+      );
       t.loading = false;
       renderRows();
+      if (preserve) $("#ex-files").scrollTop = scroll;
     } catch (e) {
       if (live && id === request) {
         t.rows = [];
@@ -578,25 +603,61 @@ export function createExplorer({ api, esc, bytes, notify, dialog, config }) {
           true,
         );
       if (!live || currentEpoch !== epoch) return;
-      const recent = data
-          .filter((t) => ["selected-copy", "transfer"].includes(t.kind))
+      const priority = (t) =>
+        ["running", "cancelling", "awaiting-reconciliation"].includes(t.status)
+          ? 0
+          : t.status === "queued"
+            ? 1
+            : ["failed", "interrupted"].includes(t.status)
+              ? 2
+              : 3;
+      const transfers = data.filter((t) =>
+        ["selected-copy", "transfer"].includes(t.kind),
+      );
+      const recent = [...transfers]
+          .sort(
+            (a, b) =>
+              priority(a) - priority(b) ||
+              (a.status === "queued" && b.status === "queued"
+                ? (a.queuePosition || a.queueOrder || 0) -
+                  (b.queuePosition || b.queueOrder || 0)
+                : 0),
+          )
           .slice(0, 3),
         tray = $("#ex-transfer");
       if (!tray) return;
       tray.hidden = !recent.length;
-      tray.innerHTML = recent
-        .map(
-          (t) =>
-            `<div class="ex-task"><span class="ex-task-icon">${icon(t.status === "completed" ? "check" : "transfer")}</span><div><strong>${esc(t.sources?.length ? t.sources.length + " 项文件" : t.source?.path?.split("/").pop() || "文件传输")}</strong><small>${esc(t.destination?.path || "")}</small></div><span class="ex-spacer"></span><span class="ex-task-result ${t.status === "failed" ? "failed" : ""}" title="${esc(t.error || "")}">${esc(t.status === "completed" ? "已完成 · 核验通过" : t.status === "failed" ? "失败：" + t.error : t.status === "running" ? (t.progress?.phase === "verifying" ? "正在核验" : "正在复制") : { queued: "排队中", cancelling: "等待停止确认", "awaiting-reconciliation": "远端状态待确认", stopped: "已停止", interrupted: "待继续" }[t.status] || t.status)}</span>${t.itemResults?.some((item) => item.status === "completed") && t.status !== "completed" ? `<small>已核验 ${t.itemResults.filter((item) => item.status === "completed").length}/${t.itemResults.length} 项 · 部分成功</small>` : ""}${["queued", "running"].includes(t.status) ? `<button data-stop="${t.id}" title="停止">${icon("close")}</button>` : ""}</div>`,
-        )
-        .join("");
-      tray
-        .querySelectorAll("[data-stop]")
-        .forEach(
-          (b) => (b.onclick = run(() => api("stop", { id: b.dataset.stop }))),
-        );
+      patchHTML(
+        tray,
+        `<div data-key="tray-heading" class="ex-task-heading"><span>文件操作</span><button data-open-task="">查看全部 ${transfers.length} 项任务</button></div>` +
+          recent
+            .map((t) => {
+              const done =
+                t.itemResults?.filter((i) => i.status === "completed").length ||
+                0;
+              const active =
+                t.status === "running" ||
+                (t.status === "awaiting-reconciliation" &&
+                  t.remoteState === "running");
+              return `<div class="ex-task" data-key="${esc(t.id)}"><span class="ex-task-icon">${icon(t.status === "completed" ? "check" : "transfer")}</span><button class="ex-task-link" data-open-task="${esc(t.id)}"><strong>${esc(taskTitle(t))}</strong><small title="${esc(t.destination?.path || "")}">${esc(t.destination?.path || "")}</small></button><div class="ex-task-summary"><span class="ex-task-result ${t.status === "failed" ? "failed" : ""}">${esc(taskStatus(t))}${done && t.status !== "completed" ? ` · 已核验 ${done}/${t.itemResults.length} 项` : ""}</span><small>${esc(active ? taskProgress(t, bytes) : t.status === "failed" ? "查看详情，检查失败路径后重试" : t.status === "completed" ? "内容核验通过" : t.executionOwner === "remote" ? "Pi 独立执行" : "由这台 Mac 执行")}</small></div><div class="ex-task-actions">${taskActions(t, esc)}<button data-open-task="${esc(t.id)}">详情</button></div></div>`;
+            })
+            .join(""),
+      );
+      tray.onclick = run(async (event) => {
+        const open = event.target.closest("[data-open-task]");
+        if (open) return openTask(open.dataset.openTask || null);
+        const button = event.target.closest("[data-task-action]");
+        if (!button || button.disabled) return;
+        button.disabled = true;
+        try {
+          await taskAction(button.dataset.taskAction, button.dataset.taskId);
+          await poll();
+        } finally {
+          if (button.isConnected) button.disabled = false;
+        }
+      });
       let reload = false;
-      for (const t of recent) {
+      for (const t of transfers) {
         if (
           taskStates.has(t.id) &&
           taskStates.get(t.id) !== "completed" &&
@@ -605,7 +666,7 @@ export function createExplorer({ api, esc, bytes, notify, dialog, config }) {
           reload = true;
         taskStates.set(t.id, t.status);
       }
-      if (reload) await load();
+      if (reload) await load({ preserve: true });
     } catch (e) {
       if (live && currentEpoch === epoch) notify(e.message, true);
     } finally {
@@ -635,7 +696,7 @@ export function createExplorer({ api, esc, bytes, notify, dialog, config }) {
       chrome();
       document.addEventListener("keydown", key);
       document.addEventListener("click", closeMenu);
-      await load();
+      await load({ preserve: true });
       if (!live || currentEpoch !== epoch) return;
       await poll();
       if (!live || currentEpoch !== epoch) return;

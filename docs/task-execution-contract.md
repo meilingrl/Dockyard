@@ -38,3 +38,14 @@ restore 不允许原任务 retry 或自动重试，必须选择不存在的新�
 此表为设计约束；真实平台、故障注入及正常启动证据另记交付记录，不把契约当作验收。
 
 接口：`new TaskManager(dir, execute, {reconcile, write, retryDelayMs})`；`reconcile(id)` 是手动状态检查；`findRequest(requestId)` 用于 API 在文件检查前定位已接受提交，随后 `create(spec)` 验证完整规范输入一致；`lookupRequest(spec)` 提供同样的规范输入验证。`write`/`retryDelayMs` 注入仅用于隔离故障验证。
+
+
+## A2/A3 扩展：选中项目远端执行（协议 v2）
+
+新提交的 selected-copy 只有在全部源和目标均为 Pi 时，持久保存 `executionOwner: remote`、`protocolVersion: 2`；旧 selected-copy 不按路径重新推断归属，仍按创建时的本机执行语义恢复。worker 先进行协议检查；不兼容时给出 PROTOCOL_MISMATCH，不回退为旧目录内容复制。executionId 对同一规范幂等，互斥锁阻止并发重复 launch。
+
+查询仍不启动任务。自动有界间隔查询更新逐项结果、进度、remoteState 和 lastObservedAt；重连后确认远端仍运行时，任务保留 awaiting-reconciliation，remoteState=running，界面明确“远端仍在执行”。连接失败为 offline/unknown，不伪装终态。已重连的执行可以请求 cancel，收到执行端终态才显示已停止；detach 仅结束观察。
+
+worker 对明确不存在的 v2 execution 返回 absent，适配层将其解释为 EXECUTION_ABSENT，而 SSH 失败不是执行不存在。新执行、取消与查询均保留尝试身份核对；迟到响应不能改写新尝试。队列顺序用 queuePosition 展示，状态、逐项结果、上次尝试和原始日志分别呈现，刷新保留交互状态。
+
+此扩展的实测平台与未覆盖项见交付记录；没有真实 Pi 连接时不能将本机 worker 验证写成 Pi 部署验收。
