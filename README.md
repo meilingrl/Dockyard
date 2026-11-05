@@ -21,6 +21,10 @@
 
 `node_modules/`、`dist/`、`work/` 和引擎二进制不纳入 Git；真实配置及备份密码保存在应用数据目录。克隆后按下方开发及打包步骤准备依赖。
 
+## 后续开发
+
+[任务与依赖路线](docs/roadmap.md) 是当前开发入口；[代理协作规则](AGENTS.md) 约定主代理集成、子代理分块实现；[上游参考](docs/upstream-reference.md) 提供已核对的源码与接口入口。优先完成实际任务与错误恢复，用生成的隔离文件验收，不要求用户提供个人文件试错。
+
 ## 开发
 
 Node.js 22+，Mac ARM64；重命名需要本机/远端 Python 3。运行引擎 rclone 1.75.2、restic 0.19.1。Electron 与测试依赖由 lockfile 锁定。
