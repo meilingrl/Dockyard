@@ -107,3 +107,5 @@
 
 
 最终复核：两项审查问题均修复，补充并发查询与迟到响应的回归，独立限定复核通过。最终 `npm test` 46/46；`npm run package` 成功；最终隔离包局域网声明/签名检查 2/2。正常重开最终包仍读到原 2/4 部分成功记录；终态不再显示正在核验，逐项展开后刷新保持展开。截图在聊天 outputs 的 `Dockyard-A1-部分完成验收.png`。未据此宣称 Pi 实机或数十 GB 验收完成。
+
+实现提交 `d6278ca` 已推送；功能 PR #2：https://github.com/meilingrl/Dockyard/pull/2 ，待合并。`work/queue-acceptance/pr-body.md` 是本次提交正文，提交后不再运行依赖，保留复查。后续入口为 A2/A3，不从头重复 A0/A1。
