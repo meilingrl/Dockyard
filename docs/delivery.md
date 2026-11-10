@@ -109,3 +109,15 @@
 最终复核：两项审查问题均修复，补充并发查询与迟到响应的回归，独立限定复核通过。最终 `npm test` 46/46；`npm run package` 成功；最终隔离包局域网声明/签名检查 2/2。正常重开最终包仍读到原 2/4 部分成功记录；终态不再显示正在核验，逐项展开后刷新保持展开。截图在聊天 outputs 的 `Dockyard-A1-部分完成验收.png`。未据此宣称 Pi 实机或数十 GB 验收完成。
 
 实现提交 `d6278ca` 已推送；功能 PR #2：https://github.com/meilingrl/Dockyard/pull/2 ，待合并。`work/queue-acceptance/pr-body.md` 是本次提交正文，提交后不再运行依赖，保留复查。后续入口为 A2/A3，不从头重复 A0/A1。
+
+## B0：回收与恢复方案选型（2026-11-10）
+
+分支 `docs/b0-recovery-contract`（基于 main `3f83578`，worktree `Dockyard/worktrees/b0-recovery-contract`）。Pi 经本机代理隧道（utun，198.18.0.1）TCP 可连但 SSH 握手被关闭，视为仍不可达；没有部署或探测 Pi，A2/A3 实机验收仍待执行。上游研究子代理起草，主代理审查并补充“源为挂载点”边界后集成为 [回收与恢复契约](recovery-contract.md)。
+
+结论：Mac 用系统废纸篓，但经本机助手调用 `NSFileManager trashItemAtURL:resultingItemURL:` 取得落点并由 Dockyard 保存回收条目；不采用自建 `.dockyard-trash`。Pi 由 worker.py 用标准库实现 freedesktop Trash 1.0 回收/恢复部分。两端恢复均为同文件系统不替换 rename，失败不降级为永久删除。新任务 kind 为 `recycle`/`recycle-restore`。
+
+实测（仅生成夹具，Electron 45.2.2，APFS 启动卷）：`shell.trashItem` 返回 undefined；无冲突落点 `~/.Trash/<原名>`；同名第二项改名规则未知；`readdir(~/.Trash)` EPERM，`stat`/rename 已知路径可用；移回后内容与预设 mtime 一致。未验证：resultingItemURL 两种取法、外置/exFAT/网络卷、Finder 放回、打包应用 TCC、Pi 全部情况（只读核对清单在契约 §3.5）。
+
+临时资产：`work/b0-spike/run-c9e23a72`（worktree 内，ignored）保留两个已从废纸篓移回的夹具与日志。**一个 10 字节夹具 `dockyard-b0-spike-c9e23a72.txt`（内容 `B-c9e23a72`）在 ~/.Trash 中被系统改名，无法定位，仍在用户废纸篓**；子代理未绕过 TCC 列目录。需用户在 Finder 放回或自行删除；Dockyard 不清空废纸篓。
+
+待用户决定：恢复目标被占用时 B1 是否只做“失败+输入新名称”；Pi topdir 不可写时是否允许一次性管理员创建 `.Trash-<uid>`；Mac 取不到落点时是否接受仅 Finder 放回的降级（建议不接受）。B1 按契约 §8 拆为 B1-local 与 B1-remote。
