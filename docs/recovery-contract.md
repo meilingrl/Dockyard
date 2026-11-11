@@ -118,6 +118,8 @@ python3 --version; ldd --version | head -1      # renameat2 需要 glibc ≥ 2.2
 df -h /srv/pi5-data/private
 ```
 
+**2026-11-12 实机只读核对结果**：uid 1001，`HOME=/home/piadmin` 位于 SD 卡根分区（`/dev/mmcblk0p2`，dev 45826）；`/srv/pi5-data` 为独立 ext4 挂载（`/dev/sda1`，rw,noatime，dev 2049），topdir 属主 root、0755，**piadmin 不可写**；`.Trash`、`.Trash-1001`、home trash 均不存在；gio、trash-put/list/restore 均未安装；Python 3.11.2，glibc 2.36，`renameat2` 符号可用；可用 1.7T。因此 home trash 与数据盘不同设备，不能用于数据盘；数据盘回收需要第 7 节问题 2 的决定（管理员一次性创建 `/srv/pi5-data/.Trash-1001`，或改用非规范但同盘的 `/srv/pi5-data/private/.Trash-1001`，后者桌面工具不可见）。
+
 需要确认：`/srv/pi5-data` 是否独立挂载（决定用 home trash 还是 topdir trash）；topdir 对 `piadmin` 是否可写（不可写则须一次性管理员创建 `.Trash-$uid`，属于用户决定）；文件系统是否支持 `renameat2(RENAME_NOREPLACE)`（ext4/btrfs/xfs 支持；exFAT/NTFS-3G/网络文件系统可能不支持 → 恢复无法安全进行，应报不支持）。
 
 ## 4. 恢复契约（两端相同）
@@ -158,7 +160,7 @@ df -h /srv/pi5-data/private
 ## 7. 待用户决定的产品问题
 
 1. 恢复目标被占用时，B1 是只“失败 + 用户输入新名称”，还是同时提供自动“保留两份”命名？（建议 B1 先前者，B2 统一冲突命名后再加。）
-2. 若 Pi 上 `/srv/pi5-data` 为独立挂载且 topdir 对 `piadmin` 不可写，是否允许一次性以管理员身份创建 `<topdir>/.Trash-<uid>`（0700，属主 piadmin）？否则该卷上的回收只能报不可用。
+2. Pi 上 `/srv/pi5-data` 已确认为独立挂载且 topdir 对 `piadmin` 不可写（2026-11-12）。选项：(a) 一次性以管理员身份创建 `/srv/pi5-data/.Trash-1001`（0700，属主 piadmin，符合规范）；(b) 在 piadmin 可写的 `/srv/pi5-data/private/.Trash-1001` 放回收区（同盘、无需 sudo，但不是规范位置，其他工具看不到）；(c) 数据盘回收报不可用。
 3. Mac 适配器若只能用 `shell.trashItem`（无落点），是否接受“冲突改名项仅能在 Finder 放回”的降级入口？（建议不接受，作为 B1-local 阻塞。）
 
 ## 8. B1 拆分
