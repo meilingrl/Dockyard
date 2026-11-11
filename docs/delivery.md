@@ -128,3 +128,17 @@
 最终构建 `npm run package` 成功，局域网声明与签名检查 2/2。Mac CUA 验收后最终额外修改仅为 worker 取消竞态与对应后端回归；UI 代码未变化，最终包已重新生成。真实 Pi 不可达，功能 PR 保持草稿，待部署/实机闭环后转为可合并。
 
 实现提交 `e827c03` 已推送，草稿 PR #3：https://github.com/meilingrl/Dockyard/pull/3 。work/a2-a3-acceptance/pr-body.md 为提交正文，提交后不再有运行依赖，保留复查。设备可达后从此 PR 的 Pi 实机验收继续，不重做已完成的本机开发。
+
+## A2/A3 Pi 实机验收（2026-11-12）
+
+环境：Mac 回到 Pi 所在 Wi-Fi，按本机网络规则（`~/Documents/Codex/AGENTS.md`）只读核对后经 en0 直连，未改代理/TUN/PF。worker v2 部署与回退见 [deployment](deployment.md)。分支 `feat/pi-independent-tasks`，业务代码未改。
+
+真实 Pi 脚本验收（验证子代理编写 `tests/pi-selected-acceptance.mjs`，手动运行，不入 `npm test`；主代理抽查证据）：七项全部通过。① TaskManager + 真实 ssh 混合选择：completed/completed/failed，冲突原文件、外层名、空目录保留，哈希一致；② 有 childPid 时 SIGKILL 客户端进程组，Pi 上 rclone 以同一 /proc 启动时间继续，新客户端经 awaiting-reconciliation 自动 completed，未再次 launch，1 GiB 复制+核验约 16 s；③ 重开后停止，worker 确认后才 stopped，Pi 上子进程消失，身份字段含启动时间；④ 5 路并发 launch 同 pid，一次执行，不同 spec 同 id 被拒（EXECUTION_ID_CONFLICT）；⑤ 未启动 id 为 absent 并拒绝迟到 launch；⑥ 旧 `validation-1793800599925` 按旧记录查询为 completed，未 launch；⑦ 协议检查通过。命令日志共 11 次 launch，与场景设计一致。`npm test` 53/53。证据：`work/pi-v2-acceptance-20261111-160918/run-1794413358103/`（目录时间戳为 UTC）。
+
+UI 联动（主代理，`npm run serve` + 隔离 `DOCKYARD_DATA=work/a3-pi-ui-20261112/state`，内置浏览器操作）：Pi 标签浏览夹具、多选三项复制、粘贴到含不同同名文件的目标；任务记录为 remote/protocolVersion 2，Pi 上 worker 独立执行。停止服务器后重开，任务页“需要处理”显示部分成功 1/3、待检查冲突路径、Pi 独立执行与逐项 已核验/未完成/未执行。磁盘核对：源未变，原 `note #1.txt` 未覆盖，大文件哈希一致，无残留进程。该次复制在停止服务器前已结束，因此 UI 未截到“观察断开→仍在执行”的中间态；该路径由脚本场景②覆盖。
+
+观察：同类型文件冲突报 COPY_OR_VERIFY_FAILED 而非专门冲突码，item error 含原始 rclone 多行日志（含 “Config file not found” notice），只影响展示，UI 已给出可读说明。
+
+未覆盖：Pi 运行中重启、真实 Wi-Fi 断开、磁盘满、worker 登记子进程窗口硬杀、核验阶段停止、Pi 上目标链接拒绝（仅本机测试）、v1 回退演练、打包应用正常启动下的 Pi 流程（本次为 serve 模式浏览器）、用户体验接受。
+
+临时资产（保留复查，非备份）：Pi `/srv/pi5-data/private/dockyard-validation/a2-v2-20261111-160918/`（约 2.1 GiB）与 `a3-ui-20261112/`（约 0.6 GiB，含 manifest-before/after）；runtime `jobs/` 新增本次验收执行记录；本机 `work/pi-v2-acceptance-*`、`work/a3-pi-ui-20261112/`。B0 Pi 只读核对结果记在 B0 分支的 recovery-contract。
