@@ -11,6 +11,7 @@
 | B0/B1：本机回收 | [Electron shell.trashItem](https://www.electronjs.org/docs/latest/api/shell#shelltrashitempath)、[v45.2.2 electron_api_shell.cc](https://github.com/electron/electron/blob/v45.2.2/shell/common/api/electron_api_shell.cc)，查 TrashItem | API 将路径交给平台回收机制；代码转交 platform_util::TrashItem，通过 Promise 成功/失败返回 | 本机先评估直接调用，保持 renderer 隔离。该 API 不是完整“列出/恢复”接口；恢复入口、外盘权限、失败不降级删除，须单独验证 |
 | B0/B1：Pi 回收 | [freedesktop Trash 1.0](https://specifications.freedesktop.org/trash/1.0/)，第 5/6 节 | 规范区分回收与擦除，包含卷内回收位置、唯一名称、原路径和删除时间记录；回收不可用时不能无确认擦除 | 在 Pi 上先调查现有实现与挂载，优先设备端成熟机制。SFTP 本身不意味着有回收站。不能只把文件扔进隐藏目录就声称可恢复；按隔离挂载验证恢复和同名冲突 |
 | A3/C1、B1：操作体验 | [Files 固定提交](https://github.com/files-community/Files/tree/11e44223a4bc1a0a21e0fc39de2a46160cda95f4)；下方两个具体文件 | 文件操作辅助层调用 Windows Shell；恢复 Action 使用回收条目的原路径并交给恢复 helper | 借鉴操作分层、选择上下文、逐项结果和恢复入口。Windows Shell/WinUI 代码不能直接当成 Mac/Pi 实现；不再仅参考配色 |
+| 界面图标（2026-11-12） | [lucide-static 0.460.0](https://cdn.jsdelivr.net/npm/lucide-static@0.460.0/icons/)，许可证 ISC（附 Feather MIT 部分），副本 `ui/vendor/LUCIDE-LICENSE.txt` | 逐个下载所用 SVG；24px 网格、统一圆角线帽 | 仅把用到的 32 个图标内层标记复制进 `ui/icons.js`（保留 `icon(name)` 接口，统一 stroke-width 1.75），活动监控 3 个字符图形以同源路径写入 `ui/monitor.css` 遮罩；不加 npm 依赖、不加载字体。文件/文件夹彩色图仍为自绘 |
 | C2：备份策略 | [restic 0.19.1 Removing backup snapshots](https://restic.readthedocs.io/en/stable/060_forget.html) | forget 移除快照，prune 回收不再引用的数据；prune 会锁仓库 | 沿用 restic。备份、策略预览和删除版本分开；已存在数据块不等于用户还保有可访问快照。清理前授权与后续 check/恢复验证单独处理 |
 
 Files 已实际抽查（非完整源码审计）：

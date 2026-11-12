@@ -115,8 +115,11 @@ export class TaskManager {
     const queued = this.tasks
       .filter((t) => t.status === "queued")
       .sort((a, b) => (a.queueOrder || 0) - (b.queueOrder || 0));
+    // Dismissed records stay in tasks.json; only terminal ones are hidden, so a
+    // record that returns to awaiting-reconciliation (remote restart) reappears.
     return [...this.tasks]
       .reverse()
+      .filter((t) => !(t.dismissedAt && terminal.has(t.status)))
       .map((t) => ({
         ...t,
         queuePosition:
@@ -412,9 +415,28 @@ export class TaskManager {
     this.pending.set(t.id, p);
     return t;
   }
+  dismiss(id) {
+    const t = this.get(id);
+    if (t.dismissedAt && terminal.has(t.status)) return t;
+    if (!terminal.has(t.status))
+      throw Object.assign(
+        new Error(
+          t.status === "queued"
+            ? "任务仍在排队，请先取消排队后再移出列表"
+            : "任务仍在执行或等待执行端确认，请先停止并等待确认后再移出列表",
+        ),
+        { code: "TASK_ACTIVE" },
+      );
+    this.checkWritable();
+    this.transaction(t, () => {
+      t.dismissedAt = now();
+    });
+    return t;
+  }
   retry(id) {
     const t = this.get(id);
     this.checkWritable();
+    if (t.dismissedAt) throw new Error("任务已移出列表");
     if (t.kind === "restore")
       throw new Error("恢复任务必须选择新的空目标目录重新创建");
     if (t.status === "queued" || active.has(t.status)) return t;

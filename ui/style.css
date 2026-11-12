@@ -731,3 +731,15 @@ dialog h2 {
   background: #fff2df;
   color: #8b6639;
 }
+/* Secondary task actions (e.g. 移出列表): quieter than continue/stop. */
+body #content .task-actions button.secondary:not(.primary),
+.ex-task-actions button.secondary {
+  color: #6b7a90;
+  background: transparent;
+  border-color: transparent;
+}
+body #content .task-actions button.secondary:not(.primary):hover,
+.ex-task-actions button.secondary:hover {
+  color: #3d4a5c;
+  border-color: #d5dbe5;
+}

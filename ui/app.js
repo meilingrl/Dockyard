@@ -64,34 +64,59 @@ function action(fn) {
     }
   };
 }
-function dialog(title, html, label, fn) {
+// Shared modal: Enter submits the form (confirm is the only submit button),
+// Esc / 取消 close it, and the running confirm button blocks a second submit.
+function dialog(title, html, label, fn, { focusCancel = false } = {}) {
+  const box = $("#dialog"),
+    form = $("#dialog-form"),
+    confirm = $("#dialog-confirm");
   $("#dialog-content").innerHTML = "<h2>" + esc(title) + "</h2>" + html;
-  $("#dialog-confirm").textContent = label;
-  $("#dialog-confirm").onclick = action(async () => {
+  confirm.textContent = label;
+  confirm.disabled = false;
+  const run = action(async () => {
     await fn();
-    $("#dialog").close();
+    box.close();
   });
-  $("#dialog").showModal();
+  form.onsubmit = (e) => {
+    e.preventDefault();
+    if (confirm.disabled) return;
+    run({ currentTarget: confirm });
+  };
+  $("#dialog-cancel").onclick = () => box.close();
+  box.showModal();
+  const field = $("#dialog-content").querySelector(
+    "input:not([type=hidden]),select,textarea",
+  );
+  if (field) {
+    field.focus();
+    field.select?.();
+  } else (focusCancel ? $("#dialog-cancel") : confirm).focus();
 }
 const pages = {
-  overview: ["◫", "总览", "设备总览", "设备的状态，正在进行的工作。"],
-  files: ["▱", "文件", "文件工作台", "在电脑与树莓派之间，浏览和传输文件。"],
-  tasks: ["⇄", "任务", "任务中心", "每一次传输，都有清楚的结果。"],
-  backup: ["◷", "备份", "版本备份", "保留过去的版本，随时恢复所需内容。"],
-  apps: ["▦", "应用", "应用与服务", "进程之外，已有服务的访问入口。"],
-  settings: ["⚙", "设置", "连接设置", "一次配置，连接你的设备与存储。"],
+  overview: ["activity", "总览", "设备总览", "设备的状态，正在进行的工作。"],
+  files: [
+    "folder",
+    "文件",
+    "文件工作台",
+    "在电脑与树莓派之间，浏览和传输文件。",
+  ],
+  tasks: ["transfer", "任务", "任务中心", "每一次传输，都有清楚的结果。"],
+  backup: ["backup", "备份", "版本备份", "保留过去的版本，随时恢复所需内容。"],
+  apps: ["apps", "应用", "应用与服务", "进程之外，已有服务的访问入口。"],
+  settings: ["settings", "设置", "连接设置", "一次配置，连接你的设备与存储。"],
 };
 $("#nav").innerHTML = Object.entries(pages)
   .sort(([a], [b]) => (a === "files" ? -1 : b === "files" ? 1 : 0))
   .map(
     ([key, v]) =>
-      `<button data-page="${key}" aria-label="${v[1]}">${icon({ files: "folder", overview: "activity", tasks: "transfer", backup: "backup", apps: "apps", settings: "settings" }[key])}${v[1]}</button>`,
+      `<button data-page="${key}" aria-label="${v[1]}">${icon(v[0])}${v[1]}</button>`,
   )
   .join("");
 $("#nav").onclick = (e) => {
   const b = e.target.closest("[data-page]");
   if (b) navigate(b.dataset.page);
 };
+$("#refresh").innerHTML = icon("refresh");
 $("#refresh").onclick = action(() => navigate(page));
 async function navigate(next) {
   explorer.destroy();
@@ -148,6 +173,19 @@ async function openTask(id) {
 async function taskAction(kind, id) {
   if (kind === "backup") return navigate("backup");
   if (taskRequests.has(id)) return;
+  if (kind === "dismiss")
+    // Removing only hides the record; copied files stay. Confirm first.
+    return dialog(
+      "移出任务列表",
+      "<p>只从列表中移除这条记录，已复制到目标位置的文件保持不变，不会被删除。移出后不能再从这里继续或重试。</p>",
+      "移出列表",
+      async () => {
+        await api("dismiss", { id });
+        notify("已移出列表，文件未改动。");
+        if (page === "tasks") await tasksPage(generation);
+      },
+      { focusCancel: true },
+    );
   taskRequests.add(id);
   let result;
   try {
@@ -328,7 +366,7 @@ async function backupPage(seq) {
 }
 async function appsPage(seq) {
   $("#content").innerHTML =
-    `<div class="section-head" style="margin-top:0"><h2>已有应用界面</h2><button id="app-add">添加入口</button></div><div class="grid" id="apps">${(config.apps || []).map((a) => `<div class="card app-card"><h3>${esc(a.name)}</h3><p>${esc(a.url)}</p><a href="${esc(/^https?:\/\//.test(a.url) ? a.url : "#")}" target="_blank" rel="noreferrer">打开应用 ↗</a></div>`).join("") || '<div class="card empty">添加树莓派上已有的 Web 界面。</div>'}</div><div class="section-head"><h2>系统服务</h2><span>读取 systemd 状态与最近日志</span></div><div id="services" class="card">正在读取…</div>`;
+    `<div class="section-head" style="margin-top:0"><h2>已有应用界面</h2><button id="app-add">添加入口</button></div><div class="grid" id="apps">${(config.apps || []).map((a) => `<div class="card app-card"><h3>${esc(a.name)}</h3><p>${esc(a.url)}</p><a href="${esc(/^https?:\/\//.test(a.url) ? a.url : "#")}" target="_blank" rel="noreferrer">打开应用 ${icon("external")}</a></div>`).join("") || '<div class="card empty">添加树莓派上已有的 Web 界面。</div>'}</div><div class="section-head"><h2>系统服务</h2><span>读取 systemd 状态与最近日志</span></div><div id="services" class="card">正在读取…</div>`;
   $("#app-add").onclick = () =>
     dialog(
       "添加应用入口",

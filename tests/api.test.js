@@ -188,3 +188,53 @@ test("API refuses old backup credentials and remote tasks without frozen connect
     await app.close();
   }
 });
+
+test("API dismiss hides finished records and refuses active ones with 400", async () => {
+  const { writeFile, readFile } = await import("node:fs/promises");
+  const dir = await mkdtemp(path.join(tmpdir(), "dockyard-api-dismiss-"));
+  await writeFile(
+    path.join(dir, "tasks.json"),
+    JSON.stringify([
+      { id: "done", kind: "transfer", status: "completed", schemaVersion: 1 },
+    ]),
+  );
+  const app = await s.startServer({ dir });
+  const headers = {
+    "X-Dockyard-Token": app.token,
+    "Content-Type": "application/json",
+  };
+  const post = async (route, body) => {
+    const r = await fetch(app.url + "/api/" + route, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body),
+    });
+    return { status: r.status, body: await r.json() };
+  };
+  try {
+    app.tasks.tasks.push({
+      id: "waiting",
+      kind: "transfer",
+      status: "queued",
+      queueOrder: 99,
+    });
+    const refused = await post("dismiss", { id: "waiting" });
+    assert.equal(refused.status, 400);
+    assert.match(refused.body.error, /取消排队/);
+    const ok = await post("dismiss", { id: "done" });
+    assert.equal(ok.status, 200);
+    assert.ok(ok.body.dismissedAt);
+    const list = await (await fetch(app.url + "/api/tasks", { headers })).json();
+    assert.deepEqual(
+      list.map((t) => t.id),
+      ["waiting"],
+    );
+    const stored = JSON.parse(
+      await readFile(path.join(dir, "tasks.json"), "utf8"),
+    );
+    assert.ok(stored.find((t) => t.id === "done").dismissedAt);
+    app.tasks.tasks.pop();
+  } finally {
+    await app.close();
+  }
+});

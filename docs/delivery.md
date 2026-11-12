@@ -142,3 +142,18 @@ UI 联动（主代理，`npm run serve` + 隔离 `DOCKYARD_DATA=work/a3-pi-ui-20
 未覆盖：Pi 运行中重启、真实 Wi-Fi 断开、磁盘满、worker 登记子进程窗口硬杀、核验阶段停止、Pi 上目标链接拒绝（仅本机测试）、v1 回退演练、打包应用正常启动下的 Pi 流程（本次为 serve 模式浏览器）、用户体验接受。
 
 临时资产（保留复查，非备份）：Pi `/srv/pi5-data/private/dockyard-validation/a2-v2-20261111-160918/`（约 2.1 GiB）与 `a3-ui-20261112/`（约 0.6 GiB，含 manifest-before/after）；runtime `jobs/` 新增本次验收执行记录；本机 `work/pi-v2-acceptance-*`、`work/a3-pi-ui-20261112/`。B0 Pi 只读核对结果记在 B0 分支的 recovery-contract。
+
+## A3.1 用户实测反馈修复（2026-11-12）
+
+用户用 `npm start`（隔离 `DOCKYARD_DATA=work/user-test-20261112/state`）按测试清单完成 Pi→Pi、退出重开、冲突与重试、停止、Mac→Pi。肯定：启动快、整体好用。问题：新建/重命名不能回车确认；返回上一级难发现、首次使用不知道点哪里；任务记录无法移除（因列表反馈滞后多粘贴了一次）；排序箭头大小不一致；图标粗糙。
+
+修复（两个子代理按文件分工，主代理定移除契约并集成 ui/app.js）：
+- 任务“移出列表”：仅 completed/failed/stopped/interrupted 可移出，执行中/排队/待确认返回 TASK_ACTIVE；只设 `dismissedAt` 隐藏，tasks.json 保留记录，文件不动，requestId 重放仍返回原任务、不重复执行；移出后不能重试。若远端任务重启后回到 awaiting-reconciliation 会重新显示，避免隐藏记录阻塞队列。确认对话框说明文件保留。撤回已完成复制（删除目标文件）依赖 B1 可恢复删除，未做。
+- 对话框 Enter 确认、Esc 取消、自动聚焦，重命名预选主文件名（原 Enter 实际触发取消）。
+- 地址栏可点击路径段（点击空白/⌘L 编辑），图标按钮均有含快捷键的提示，Backspace/⌘↑ 上一级、⌘[ ⌘] 前进后退，空文件夹说明与“返回上一级”，状态栏操作提示，粘贴按钮显示“粘贴 N 项到此处”。
+- 粘贴提交中禁用并显示“正在加入任务…”，提交后立即刷新任务栏（实测 paste 0.8 s 后即刷新；原先依赖 2.5 s 轮询），目标为当前文件夹的任务完成时自动刷新列表；已有相同未结束任务时先确认（默认焦点在取消）。
+- 图标换为 Lucide（lucide-static@0.460.0，ISC，逐个 SVG 内嵌，无新依赖，许可证 `ui/vendor/LUCIDE-LICENSE.txt`）；排序方向统一为同一 chevron；一致性：图标 16px/描边 1.75、控件高 30px、全局 label 边距导致的错位、近白通知文字、次级按钮边框、旧绿灰色、10px 小字等。
+
+验证：`npm test` 57/57（新增 4 项移出相关）；`node tests/ui.mjs` 通过（顺带修正其已过时的完成文案断言）。主代理在 serve 模式内置浏览器连接真实 Pi（状态为用户测试记录的副本 `work/ui-verify-20261112/state`）：路径段、移出确认与 tasks.json 保留、Pi 上新建文件夹回车确认（`a3-ui-20261112/enter-test`）、空文件夹提示与粘贴标签、粘贴后任务栏刷新与完成后自动刷新均通过。子代理截图在 `work/ui-polish-20261112/`。
+
+未验证：Electron 窗口下的观感（用户复测）、窄窗口布局、重复粘贴确认在真实 Pi 未结束任务上的触发（子代理以模拟排队任务验证）。界面无深色模式。

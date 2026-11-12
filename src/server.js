@@ -375,6 +375,8 @@ export async function startServer({
         taskConfig(tasks.get(body.id));
         return json(res, tasks.retry(body.id));
       }
+      if (route === "POST /api/dismiss")
+        return json(res, tasks.dismiss(body.id));
       if (route === "POST /api/stop")
         return json(res, await tasks.stop(body.id));
       if (route === "POST /api/backup/init")

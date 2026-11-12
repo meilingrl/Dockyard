@@ -81,8 +81,8 @@ export function taskProgress(t, bytes) {
     .join(" · ");
 }
 export function taskActions(t, esc) {
-  const button = (act, title) =>
-    `<button data-task-action="${act}" data-task-id="${esc(t.id)}">${title}</button>`;
+  const button = (act, title, cls) =>
+    `<button${cls ? ` class="${cls}"` : ""} data-task-action="${act}" data-task-id="${esc(t.id)}">${title}</button>`;
   const remoteAwaiting =
     t.executionOwner === "remote" && t.status === "awaiting-reconciliation";
   const canRequestStop =
@@ -90,7 +90,7 @@ export function taskActions(t, esc) {
     t.connection?.host &&
     t.connection?.user &&
     t.connection?.port;
-  return `${["queued", "running"].includes(t.status) || canRequestStop ? button("stop", t.status === "queued" ? "取消排队" : remoteAwaiting && t.remoteState !== "running" ? "请求停止" : "停止") : ""}${t.executionOwner === "remote" && ["running", "cancelling", "awaiting-reconciliation"].includes(t.status) ? button("reconcile", t.remoteState === "offline" ? "重连并查询" : "查询远端状态") : ""}${["failed", "stopped", "interrupted"].includes(t.status) ? button(t.kind === "restore" ? "backup" : "retry", t.kind === "restore" ? "重新选择恢复目录" : "继续 / 重试") : ""}`;
+  return `${["queued", "running"].includes(t.status) || canRequestStop ? button("stop", t.status === "queued" ? "取消排队" : remoteAwaiting && t.remoteState !== "running" ? "请求停止" : "停止") : ""}${t.executionOwner === "remote" && ["running", "cancelling", "awaiting-reconciliation"].includes(t.status) ? button("reconcile", t.remoteState === "offline" ? "重连并查询" : "查询远端状态") : ""}${["failed", "stopped", "interrupted"].includes(t.status) ? button(t.kind === "restore" ? "backup" : "retry", t.kind === "restore" ? "重新选择恢复目录" : "继续 / 重试") : ""}${["completed", "failed", "stopped", "interrupted"].includes(t.status) ? button("dismiss", "移出列表", "secondary") : ""}`;
 }
 export function taskHTML(t, { esc, bytes, date }) {
   const items = t.itemResults || [],

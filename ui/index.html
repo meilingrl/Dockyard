@@ -31,18 +31,20 @@
         <div class="device-pill">
           <span class="dot" id="connection-dot"></span
           ><span id="device-label">Raspberry Pi</span
-          ><button id="refresh" title="刷新当前页面">↻</button>
+          ><button id="refresh" title="刷新当前页面" aria-label="刷新当前页面">
+            ↻
+          </button>
         </div>
       </header>
       <div id="notice" role="status" hidden></div>
       <section id="content"></section>
     </main>
     <dialog id="dialog">
-      <form method="dialog">
+      <form method="dialog" id="dialog-form">
         <div id="dialog-content"></div>
         <div class="dialog-actions">
-          <button value="cancel">取消</button
-          ><button type="button" class="primary" id="dialog-confirm">
+          <button type="button" id="dialog-cancel">取消</button
+          ><button type="submit" class="primary" id="dialog-confirm">
             确认
           </button>
         </div>
