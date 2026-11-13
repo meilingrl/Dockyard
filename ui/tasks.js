@@ -37,8 +37,14 @@ export function taskAdvice(t) {
     return "复制或内容核验未通过，目标可能已有部分内容。检查下方目标路径；如存在不同的同名内容，可改名或选择其他目标重新复制。重试会重新核验，不覆盖已有内容。";
   if (code === "STOPPED")
     return "该项目在停止时尚未核验完成。已有内容保留，继续时重新检查。";
+  if (code === "INTERRUPTED")
+    return "客户端在处理该项目时退出，目标可能有部分内容。已有内容保留，继续时重新检查，不覆盖不同内容。";
   if (code === "ENOSPC")
     return "目标空间不足。准备足够空间或选择其他目标后重新复制。";
+  if (code === "DESTINATION_NOT_WRITABLE")
+    return "目标文件夹不可写：检查权限后重试，或选择其他可写目标。已完成的项目保留。";
+  if (code === "DESTINATION_NO_SPACE")
+    return "目标磁盘空间不足：释放空间后继续，或选择其他目标。已完成的项目保留，继续时重新检查。";
   if (t.status === "awaiting-reconciliation")
     return t.remoteState === "running"
       ? "Pi 正在独立执行。可查询最新进度；关闭窗口不会停止任务。"

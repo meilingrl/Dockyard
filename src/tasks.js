@@ -82,6 +82,16 @@ export class TaskManager {
         t.status = "interrupted";
         t.endedAt = now();
         t.error = "客户端已重新启动，请继续重新检查并执行";
+        // The in-flight item cannot still be running; mirror the worker's STOPPED marking.
+        for (const item of t.itemResults)
+          if (item?.status === "running")
+            Object.assign(item, {
+              status: "failed",
+              error:
+                "客户端在处理此项时退出，目标可能有部分内容，继续时会重新检查",
+              errorCode: "INTERRUPTED",
+              errorPath: item.target?.path,
+            });
       }
       t.schemaVersion = 1;
     }
