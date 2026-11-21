@@ -167,3 +167,11 @@ UI 联动（主代理，`npm run serve` + 隔离 `DOCKYARD_DATA=work/a3-pi-ui-20
 合并前复核（2026-11-21，主代理）：阅读该提交源码；`npm test` 59/59，`npm run test:ui` 通过。未在真实 Pi 或 Electron 窗口复测该小改动；D1 磁盘满路径只有单元测试，由 A4 隔离卷场景实测。
 
 用户在 2026-11-21 会话中同意“先审查合并 PR #3，再做 A4”的优先级并授权主代理自主推进，据此合并 PR #3。安装版仍为 0.2，替换须经打包与正常启动验证。
+
+## A4 本机复测与 D3 空间不足诊断（2026-11-21/22）
+
+A4 本机复测（验证子代理，main `2993055`，复用 `work/a4-20261113-114905/` 夹具，报告见 `test/a4-workload` 分支 `docs/a4-report.md` §7）：s4 冲突、s5 SIGKILL→重启→重试、s7 不可写均通过；D2（中断项残留 running）与 D1 不可写诊断已验证修复。s8 空间不足仍显示 `errno -1`，记为 D3。Pi 预检 No route to host，Pi 场景未执行；11-13 的 p1 Mac→Pi 曾中途中断，Pi 上可能残留约 9 GB 测试数据（未核实，未删除）。
+
+D3（文件操作子代理，`fix/d3-no-space-diagnosis` 9135c4b）：根因为 APFS 的 statfs 可用空间含不可写保留（实测 300 MiB 卷 7 MiB、1 GiB 21 MiB、4/16 GiB 约 32 MiB；cat/cp/rclone 均在同一点失败，仅 clone 路径报 errno -1）。规则改为 `free < needed - present + 64 MiB` 且文件按 4 KiB 块取整；仅在复制已失败且可写检查未命中后判断，原始错误仍写入日志。验证：`npm test` 60/60；A4 s8 默认规模（clone）返回 DESTINATION_NO_SPACE，前 9 项哈希正确；s7 tiny 仍为 DESTINATION_NOT_WRITABLE。主代理审阅源码并复跑 `npm test`。
+
+未覆盖：16 GiB 以上卷、HFS+/exFAT 的保留量；bytes 路径 s8b 未复跑；Pi 端全部场景。

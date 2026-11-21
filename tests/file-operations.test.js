@@ -279,3 +279,19 @@ test(
     await assert.rejects(stat(b + "/target/b"));
   },
 );
+test("no-space diagnosis keeps a margin for the APFS reserve that statfs still counts as free", () => {
+  const MiB = 1024 * 1024;
+  // A4 s8: a 100 MiB item failed on a 1 GiB APFS volume with 126,578,688 B reported free.
+  assert.equal(files.lacksSpace({ free: 126578688, needed: 100 * MiB }), true);
+  // Already-present destination bytes are not needed again.
+  assert.equal(
+    files.lacksSpace({ free: 126578688, needed: 100 * MiB, present: 100 * MiB }),
+    false,
+  );
+  // Plenty of room: a failure is not blamed on space.
+  assert.equal(files.lacksSpace({ free: 10 * 1024 * MiB, needed: 100 * MiB }), false);
+  assert.equal(
+    files.lacksSpace({ free: 100 * MiB + files.NO_SPACE_MARGIN, needed: 100 * MiB }),
+    false,
+  );
+});
