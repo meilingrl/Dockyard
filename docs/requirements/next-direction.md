@@ -13,11 +13,13 @@ Agreed with the user on 2026-11-22 (requirements session, run alongside A4). Thi
 | B-3 | Every item Dockyard puts in the Mac Trash must be restorable **from inside Dockyard**, including items renamed because of a name clash in the Trash. The fallback (`shell.trashItem` with "Put Back in Finder" for some items) is **not accepted**. If neither helper (Swift CLI or python3+ctypes) works, B1-local is blocked and the main agent comes back to the user. | Answers §7 Q3 (recommended option) |
 | B-4 | Pi data disk trash location: **`/srv/pi5-data/.Trash-1001`** (freedesktop-standard topdir trash, 0700, owner piadmin). | Answers §7 Q2, option (a) |
 | B-5 | That directory needs sudo once. **The agent may run it after the user approves the exact command in chat.** Before running it, show the command and what it changes. The approval covers only that command. | New input |
-| B-6 | Name conflicts are resolved by **automatic keep-both**, with no prompt: the new item gets `name (2).ext` (then `(3)`, and so on). This applies to the move destination **and** to trash restore when the original name is taken. The task result lists every renamed item (original name → final name). | Answers §7 Q1: auto keep-both is in B1 restore too, not left to B2 |
+| B-6 | Name conflicts are resolved by **automatic keep-both**, with no prompt: the new item gets a Finder-style name `name 2.ext` (then `name 3.ext`, and so on; see B-12). This applies to the move destination **and** to trash restore when the original name is taken. The task result lists every renamed item (original name → final name). | Answers §7 Q1: auto keep-both is in B1 restore too, not left to B2 |
 | B-7 | Replace (even with the old file recoverable) and skip are **not offered for now**. Identical content is still reused and verified, with no rename, as today. | Narrows the roadmap B2 "replace" scope |
 | B-8 | Pi trash retention: Dockyard **shows trash size and item dates**. Permanent purge is a later, separate feature, only for items the user selects, with a second confirmation. **No automatic purge and no retention-period deletion.** | Confirms §6. The purge entry is new later scope |
 | B-10 | Move pre-check: before anything is copied or trashed, refuse to start when destination free space < total size + **64 MiB** (same margin as the D3 no-space fix, `NO_SPACE_MARGIN`). | New input |
 | B-11 | An interrupted or partly failed move lists **two groups** on the result screen: items already moved (Mac source in Trash, each with a restore entry) and items not moved (still on the Mac). Counts only are not enough. | New input |
+| B-12 | Keep-both naming is **Finder style**: `name 2.ext`, `name 3.ext`, …; a folder becomes `Photos 2`. Confirmed 2026-11-22. | Settles naming |
+| B-13 | A moved or restored **folder** whose name already exists at the destination is **renamed as a whole** (e.g. `Photos 2`). It is never merged into the existing folder; the existing folder is not touched. | Settles folder clash |
 | B-9 | B order: **B1-local (Mac Trash + restore) → B2 limited to Mac → Pi move → B1-remote (Pi trash + restore) → other move directions.** | Reorders roadmap B1/B2 so the first migration is ready sooner |
 
 All other B0 rules stay as drafted: same-filesystem no-replace rename only; no fallback to permanent delete or cross-volume copy; `recycle` / `recycle-restore` task kinds; no automatic retry; stop takes effect between items; partially completed tasks keep their restore entries.
@@ -55,8 +57,6 @@ Long-range note only: Windows and access from outside the home network. No commi
 
 ## 3. Open questions
 
-- Exact keep-both naming: `name (2).ext`, Finder-style `name 2.ext`, or another style? (Not asked. The user only confirmed the `(2)` example. Confirm in B1 UI review.)
-- How to handle a whole folder whose name clashes on the destination: rename the whole folder (keep-both), or merge into it and only rename clashing files? (Not asked. Needs a decision before B2.)
 - Trash usage display: on the files view, in settings, or both? Decide in the B1-remote UI review.
 - Weekly backup: which folders, which weekday/time, and the notification when a run fails or is skipped. Decide when C2 starts.
 - Keychain migration: when the existing 0600 file moves to Keychain, is the old file removed? Removing it is a delete of a credential, so it needs the user's confirmation at C2 time.
