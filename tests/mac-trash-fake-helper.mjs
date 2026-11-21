@@ -4,6 +4,7 @@
 // gets "<name> <n>" like the system adds a timestamp. Moves and restores go
 // through the real helper's rename-excl, so no-replace semantics are real.
 //   FAKE_TRASH_MODE=ok (default) | fail | crash-before-receipt | crash-after-receipt
+//   FAKE_TRASH_DELAY_MS=<ms> delays each trash call (stop tests)
 import { spawnSync } from "node:child_process";
 import { openSync, writeSync, fsyncSync, closeSync, renameSync } from "node:fs";
 import path from "node:path";
@@ -22,6 +23,8 @@ if (command === "rename-excl") {
   process.exit(0);
 }
 if (command !== "trash") process.exit(2);
+const delay = Number(process.env.FAKE_TRASH_DELAY_MS || 0);
+if (delay) await new Promise((r) => setTimeout(r, delay));
 if (mode === "fail") {
   out({
     ok: false,

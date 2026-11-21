@@ -743,3 +743,7 @@ body #content .task-actions button.secondary:not(.primary):hover,
   color: #3d4a5c;
   border-color: #d5dbe5;
 }
+.task-renamed {
+  font-size: 12px;
+  color: #3d6a8c;
+}

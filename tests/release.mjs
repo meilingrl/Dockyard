@@ -24,3 +24,11 @@ test("release signature seals the bundle with Dockyard identity", () => {
   assert.equal(result.status, 0);
   assert.match(result.stderr, /^Identifier=local\.dockyard\.desktop$/m);
 });
+
+test("release ships the Mac Trash helper unpacked, signed and runnable", () => {
+  const helper =
+    bundle + "/Contents/Resources/app.asar.unpacked/tools/dockyard-trash";
+  execFileSync("/usr/bin/codesign", ["--verify", "--strict", helper]);
+  const out = execFileSync(helper, ["--version"], { encoding: "utf8" });
+  assert.deepEqual(JSON.parse(out), { ok: true, version: 1 });
+});

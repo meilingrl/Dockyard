@@ -24,10 +24,13 @@ import {
 import { remoteStatus, remoteCancel, remoteTransfer } from "./remote.js";
 import { TaskManager } from "./tasks.js";
 import { Backup } from "./backup.js";
+import { createMacRecycle } from "./mac-recycle.js";
 const root = path.resolve(import.meta.dirname, "..");
 export async function startServer({
   dir = process.env.DOCKYARD_DATA || path.join(root, "work", "state"),
   port = 0,
+  trashHelper,
+  trashDirs,
 } = {}) {
   const token = randomBytes(32).toString("hex");
   const configFile = path.join(dir, "config.json");
@@ -74,9 +77,14 @@ export async function startServer({
       repository: t.repository ?? config.repository,
     };
   };
+  // Settle `trashing` entries left by a crash before any task runs (§2.4).
+  const recycle = createMacRecycle({ dir, helper: trashHelper, trashDirs });
+  await recycle.reconcileAtStartup();
   const tasks = new TaskManager(
     dir,
     async (t, options) => {
+      if (t.kind === "recycle") return recycle.runRecycle(t, options);
+      if (t.kind === "recycle-restore") return recycle.runRestore(t, options);
       const frozen = taskConfig(t);
       if (t.kind === "selected-copy")
         return t.executionOwner === "remote"
@@ -315,6 +323,48 @@ export async function startServer({
       if (route === "POST /api/rename") {
         if (busy()) throw new Error("有排队、执行中或待确认任务时不能重命名");
         return json(res, await renameItem(config, body));
+      }
+      if (route === "GET /api/trash")
+        return json(
+          res,
+          recycle.listEntries({ all: url.searchParams.get("all") === "1" }),
+        );
+      if (route === "POST /api/trash") {
+        // Mac only; Pi selections are refused before any task exists.
+        const previous = tasks.findRequest(body.requestId);
+        if (previous) {
+          // Replay: the original task (its sources were already validated).
+          if (previous.kind !== "recycle")
+            throw new Error("请求标识已用于不同任务");
+          return json(res, previous, 201);
+        }
+        const sources = await recycle.validateSources(body.sources);
+        return json(
+          res,
+          tasks.create({ kind: "recycle", requestId: body.requestId, sources }),
+          201,
+        );
+      }
+      if (route === "POST /api/trash/restore") {
+        const previous = tasks.findRequest(body.requestId);
+        if (previous) {
+          if (
+            previous.kind !== "recycle-restore" ||
+            JSON.stringify(previous.entryIds) !== JSON.stringify(body.entryIds)
+          )
+            throw new Error("请求标识已用于不同任务");
+          return json(res, previous, 201);
+        }
+        const entryIds = recycle.validateEntryIds(body.entryIds);
+        return json(
+          res,
+          tasks.create({
+            kind: "recycle-restore",
+            requestId: body.requestId,
+            entryIds,
+          }),
+          201,
+        );
       }
       if (route === "GET /api/monitor") return json(res, await monitor());
       if (route === "GET /api/services") {

@@ -4,6 +4,9 @@ import {
   taskTitle,
   taskProgress,
   taskActions,
+  taskTarget,
+  taskSuccess,
+  isRecycle,
   patchHTML,
 } from "./tasks.js";
 export function createExplorer({
@@ -50,7 +53,10 @@ export function createExplorer({
     submitting = false,
     pollAgain = false,
     taskStates = new Map(),
-    dragged = [];
+    dragged = [],
+    trashMode = false,
+    trashData = null,
+    trashSelected = new Set();
   const $ = (s) => document.querySelector(s),
     tab = () => tabs.find((t) => t.id === active),
     join = (p, n) => p.replace(/\/$/, "") + "/" + n,
@@ -274,7 +280,7 @@ export function createExplorer({
       renderRows();
     };
     $("#places").innerHTML =
-      `<div class="side-label">设备与位置</div><button data-location="local" class="${t.loc.device === "local" ? "active" : ""}">${icon("computer")}这台 Mac</button><button data-location="pi" class="${t.loc.device === "pi" ? "active" : ""}">${icon("server")}Raspberry Pi 5</button><div class="side-label">固定目录</div><button data-root="local">${icon("folder")}本机起始目录</button><button data-root="pi">${icon("drive")}Pi5 数据硬盘</button><div class="side-tree">${t.loc.path
+      `<div class="side-label">设备与位置</div><button data-location="local" class="${!trashMode && t.loc.device === "local" ? "active" : ""}">${icon("computer")}这台 Mac</button><button data-location="pi" class="${!trashMode && t.loc.device === "pi" ? "active" : ""}">${icon("server")}Raspberry Pi 5</button><div class="side-label">固定目录</div><button data-root="local">${icon("folder")}本机起始目录</button><button data-root="pi">${icon("drive")}Pi5 数据硬盘</button><button data-trash class="${trashMode ? "active" : ""}" title="Dockyard 移到这台 Mac 废纸篓的项目">${icon("trash")}Dockyard 废纸篓</button><div class="side-tree">${t.loc.path
         .split("/")
         .filter(Boolean)
         .slice(-5)
@@ -296,6 +302,7 @@ export function createExplorer({
               path: "/" + parts.slice(0, offset + i + 1).join("/"),
             })),
       );
+    $("#places").querySelector("[data-trash]").onclick = run(openTrash);
     $("#places")
       .querySelectorAll("[data-location]")
       .forEach((b) => (b.onclick = () => switchDevice(b.dataset.location)));
@@ -323,13 +330,22 @@ export function createExplorer({
       });
   }
   function switchTab(id) {
+    trashMode = false;
     active = id;
     lastAnchor = null;
     show();
     chrome();
     load();
   }
+  // Any navigation to a folder leaves the Trash view.
+  function leaveTrash() {
+    if (!trashMode) return;
+    trashMode = false;
+    trashSelected.clear();
+    show();
+  }
   async function go(loc) {
+    leaveTrash();
     const t = tab();
     if (t.loc.device !== loc.device || t.loc.path !== loc.path) {
       t.history = t.history.slice(0, t.at + 1);
@@ -343,6 +359,7 @@ export function createExplorer({
     await load();
   }
   function history(delta) {
+    leaveTrash();
     const t = tab();
     t.at += delta;
     t.loc = { ...t.history[t.at] };
@@ -352,6 +369,7 @@ export function createExplorer({
     load();
   }
   async function load({ preserve = false } = {}) {
+    if (trashMode) return;
     const t = tab(),
       id = ++request;
     const scroll = $("#ex-files").scrollTop;
@@ -637,6 +655,106 @@ export function createExplorer({
       properties();
     };
   }
+  function moveToTrash() {
+    const list = selected(),
+      sources = endpoints();
+    if (!list.length) return;
+    if (tab().loc.device !== "local")
+      throw Error(
+        "Pi 上的项目暂不能移到废纸篓，这项功能将在后续版本提供；未处理任何项目。",
+      );
+    const names = list.map((r) => r.Name);
+    dialog(
+      "移到废纸篓",
+      `<p>将 ${list.length} 项移到这台 Mac 的废纸篓。之后可在 Dockyard 侧栏的“Dockyard 废纸篓”中恢复到原位置；它们也会出现在 Finder 的废纸篓里。</p><div class="dialog-path">${names.slice(0, 8).map(esc).join("<br>")}${names.length > 8 ? `<br>…另 ${names.length - 8} 项` : ""}</div><p class="hint">Dockyard 不会永久删除，也不会清空废纸篓；需要释放空间时，请在 Finder 中清空废纸篓。</p>`,
+      "移到废纸篓",
+      async () => {
+        const result = await api("trash", {
+          sources,
+          requestId: crypto.randomUUID(),
+        });
+        taskStates.set(result.id, "submitted");
+        notify(
+          "已加入任务：将 " + list.length + " 项移到废纸篓，进度见下方任务栏",
+        );
+        tab().selected.clear();
+        await poll({ force: true });
+      },
+      { focusCancel: true },
+    );
+  }
+  const trashStates = {
+    trashed: "在废纸篓",
+    trashing: "处理中",
+    missing: "已不在废纸篓",
+    "located-unknown": "位置未知",
+  };
+  async function openTrash() {
+    trashMode = true;
+    trashSelected.clear();
+    closeMenu();
+    container.innerHTML = `<div class="ex-commands"><button id="ex-trash-restore" title="恢复到原位置；同名时自动保留两份" disabled>${icon("restore")}<span id="ex-trash-restore-label">恢复</span></button><i></i>${button("ex-trash-refresh", "refresh", "刷新")}<span class="ex-spacer"></span></div><div class="ex-body"><div id="ex-files" class="ex-details ex-trash" tabindex="0" aria-label="Dockyard 废纸篓"><div class="ex-empty">正在读取…</div></div></div><div id="ex-transfer" hidden></div><div class="ex-status"><span id="ex-trash-count"></span><span class="ex-spacer"></span><span>这台 Mac · 废纸篓</span></div>`;
+    $("#ex-trash-refresh").onclick = run(loadTrash);
+    $("#ex-trash-restore").onclick = run(restoreSelected);
+    $("#ex-files").onclick = (e) => {
+      const row = e.target.closest("[data-entry]");
+      if (!row || row.dataset.state !== "trashed") return;
+      const id = row.dataset.entry;
+      trashSelected.has(id) ? trashSelected.delete(id) : trashSelected.add(id);
+      renderTrash();
+    };
+    chrome();
+    await loadTrash();
+    await poll({ force: true });
+  }
+  async function loadTrash() {
+    const data = await api("trash");
+    if (!trashMode || !live) return;
+    trashData = data;
+    const ids = new Set(
+      data.entries.filter((e) => e.state === "trashed").map((e) => e.entryId),
+    );
+    trashSelected = new Set([...trashSelected].filter((id) => ids.has(id)));
+    renderTrash();
+  }
+  function renderTrash() {
+    const area = $("#ex-files");
+    if (!trashMode || !area || !trashData) return;
+    const d = trashData,
+      parentOf = (p) => p.replace(/\/[^/]*$/, "") || "/";
+    const note = `<div class="ex-trash-note">${icon("info")}<span>只列出 Dockyard 移到这台 Mac 废纸篓的项目，共 ${d.count} 项，合计 ${bytes(d.totalSize)}${d.sizeUnknown ? `（${d.sizeUnknown} 项大小未计算）` : ""}。Dockyard 不会清空废纸篓；需要释放空间时请在 Finder 中清空。</span></div>`;
+    area.innerHTML = d.entries.length
+      ? note +
+        `<table><thead><tr><th></th><th>名称</th><th>原位置</th><th>移入日期</th><th>大小</th><th>状态</th></tr></thead><tbody>${d.entries
+          .map((e) => {
+            const can = e.state === "trashed",
+              on = trashSelected.has(e.entryId);
+            return `<tr data-entry="${esc(e.entryId)}" data-state="${esc(e.state)}" aria-selected="${on}" class="${on ? "selected" : ""} ${can ? "" : "ex-muted"}"><td><input type="checkbox" tabindex="-1" aria-label="选择 ${esc(e.originalName)}" ${on ? "checked" : ""} ${can ? "" : "disabled"}></td><td><span class="ex-name">${fileIcon({ Name: e.originalName, IsDir: e.kind === "directory" })}<span>${esc(e.originalName)}</span></span></td><td title="${esc(e.originalPath)}">${esc(parentOf(e.originalPath))}</td><td>${esc(new Date(e.deletedAt).toLocaleString("zh-CN", { hour12: false }))}</td><td>${e.size == null ? "未计算" : bytes(e.size)}</td><td>${esc(trashStates[e.state] || e.state)}</td></tr>`;
+          })
+          .join("")}</tbody></table>`
+      : `<div class="ex-empty"><strong>Dockyard 废纸篓中没有项目</strong><p>在文件列表中选中这台 Mac 上的项目，右键选择“移到废纸篓”或按 ⌘⌫。</p></div>`;
+    const n = trashSelected.size;
+    $("#ex-trash-restore").disabled = !n;
+    $("#ex-trash-restore-label").textContent = n ? `恢复 ${n} 项` : "恢复";
+    $("#ex-trash-count").textContent =
+      `${d.count} 项在废纸篓 · ${bytes(d.totalSize)}` +
+      (n ? ` · 已选 ${n} 项` : "");
+  }
+  async function restoreSelected() {
+    const entryIds = [...trashSelected];
+    if (!entryIds.length) return;
+    const result = await api("trash/restore", {
+      entryIds,
+      requestId: crypto.randomUUID(),
+    });
+    taskStates.set(result.id, "submitted");
+    trashSelected.clear();
+    notify(
+      `已加入任务：恢复 ${entryIds.length} 项到原位置；同名时自动保留两份`,
+    );
+    renderTrash();
+    await poll({ force: true });
+  }
   function closeMenu() {
     context?.remove();
     context = null;
@@ -651,9 +769,9 @@ export function createExplorer({
     closeMenu();
     context = document.createElement("div");
     context.className = "ex-menu";
-    context.innerHTML = `<button data-action="copy" ${!selected().length ? "disabled" : ""}>${icon("copy")}复制<span>⌘C</span></button><button data-action="paste" ${!clipboard.length ? "disabled" : ""}>${icon("paste")}粘贴<span>⌘V</span></button><hr><button data-action="rename" ${selected().length !== 1 ? "disabled" : ""}>${icon("rename")}重命名<span>Return</span></button><button data-action="new">${icon("plus")}新建文件夹</button><hr><button data-action="info">${icon("info")}属性</button>`;
+    context.innerHTML = `<button data-action="copy" ${!selected().length ? "disabled" : ""}>${icon("copy")}复制<span>⌘C</span></button><button data-action="paste" ${!clipboard.length ? "disabled" : ""}>${icon("paste")}粘贴<span>⌘V</span></button><hr><button data-action="rename" ${selected().length !== 1 ? "disabled" : ""}>${icon("rename")}重命名<span>Return</span></button><button data-action="new">${icon("plus")}新建文件夹</button><hr><button data-action="trash" ${!selected().length || tab().loc.device !== "local" ? "disabled" : ""} title="${tab().loc.device === "local" ? "移到这台 Mac 的废纸篓，可在 Dockyard 中恢复" : "Pi 上的项目暂不能移到废纸篓"}">${icon("trash")}移到废纸篓<span>⌘⌫</span></button><hr><button data-action="info">${icon("info")}属性</button>`;
     context.style.left = Math.min(e.clientX, innerWidth - 230) + "px";
-    context.style.top = Math.min(e.clientY, innerHeight - 255) + "px";
+    context.style.top = Math.min(e.clientY, innerHeight - 295) + "px";
     document.body.append(context);
     context.onclick = run(async (ev) => {
       const b = ev.target.closest("[data-action]");
@@ -663,6 +781,7 @@ export function createExplorer({
         copy,
         paste,
         rename,
+        trash: moveToTrash,
         new: newFolder,
         info: () => {
           details = true;
@@ -673,7 +792,13 @@ export function createExplorer({
   }
   function key(e) {
     if (!live || e.target.closest("input,textarea,select,dialog")) return;
+    if (trashMode) return;
     const mod = e.metaKey || e.ctrlKey;
+    if (mod && e.key === "Backspace") {
+      e.preventDefault();
+      if (selected().length) run(moveToTrash)();
+      return;
+    }
     const k = e.key.toLowerCase();
     if (mod && ["c", "v", "a", "l", "r"].includes(k)) {
       e.preventDefault();
@@ -741,8 +866,8 @@ export function createExplorer({
             : ["failed", "interrupted"].includes(t.status)
               ? 2
               : 3;
-      const transfers = data.filter((t) =>
-        ["selected-copy", "transfer"].includes(t.kind),
+      const transfers = data.filter(
+        (t) => ["selected-copy", "transfer"].includes(t.kind) || isRecycle(t),
       );
       const recent = [...transfers]
           .sort(
@@ -769,7 +894,7 @@ export function createExplorer({
                 t.status === "running" ||
                 (t.status === "awaiting-reconciliation" &&
                   t.remoteState === "running");
-              return `<div class="ex-task" data-key="${esc(t.id)}"><span class="ex-task-icon">${icon(t.status === "completed" ? "check" : "transfer")}</span><button class="ex-task-link" data-open-task="${esc(t.id)}"><strong>${esc(taskTitle(t))}</strong><small title="${esc(t.destination?.path || "")}">${esc(t.destination?.path || "")}</small></button><div class="ex-task-summary"><span class="ex-task-result ${t.status === "failed" ? "failed" : ""}">${esc(taskStatus(t))}${done && t.status !== "completed" ? ` · 已核验 ${done}/${t.itemResults.length} 项` : ""}</span><small>${esc(active ? taskProgress(t, bytes) : t.status === "failed" ? "查看详情，检查失败路径后重试" : t.status === "completed" ? "内容核验通过" : t.executionOwner === "remote" ? "Pi 独立执行" : "由这台 Mac 执行")}</small></div><div class="ex-task-actions">${taskActions(t, esc)}<button data-open-task="${esc(t.id)}">详情</button></div></div>`;
+              return `<div class="ex-task" data-key="${esc(t.id)}"><span class="ex-task-icon">${icon(t.status === "completed" ? "check" : t.kind === "recycle" ? "trash" : t.kind === "recycle-restore" ? "restore" : "transfer")}</span><button class="ex-task-link" data-open-task="${esc(t.id)}"><strong>${esc(taskTitle(t))}</strong><small title="${esc(taskTarget(t))}">${esc(taskTarget(t))}</small></button><div class="ex-task-summary"><span class="ex-task-result ${t.status === "failed" ? "failed" : ""}">${esc(taskStatus(t))}${done && t.status !== "completed" ? ` · ${isRecycle(t) ? "已处理" : "已核验"} ${done}/${t.itemResults.length} 项` : ""}</span><small>${esc(active ? taskProgress(t, bytes) : t.status === "failed" ? "查看详情，检查失败路径后重试" : t.status === "completed" ? taskSuccess(t) : t.executionOwner === "remote" ? "Pi 独立执行" : "由这台 Mac 执行")}</small></div><div class="ex-task-actions">${taskActions(t, esc)}<button data-open-task="${esc(t.id)}">详情</button></div></div>`;
             })
             .join(""),
       );
@@ -788,6 +913,15 @@ export function createExplorer({
       });
       let reload = false;
       for (const t of transfers) {
+        // A finished trash/restore changes both the Trash view and folders.
+        if (
+          isRecycle(t) &&
+          taskStates.has(t.id) &&
+          taskStates.get(t.id) !== t.status &&
+          ["completed", "failed", "stopped", "interrupted"].includes(t.status)
+        ) {
+          if (tab().loc.device === "local") reload = true;
+        }
         if (
           taskStates.has(t.id) &&
           taskStates.get(t.id) !== "completed" &&
@@ -797,7 +931,8 @@ export function createExplorer({
           reload = true;
         taskStates.set(t.id, t.status);
       }
-      if (reload) await load({ preserve: true });
+      if (trashMode) await loadTrash();
+      else if (reload) await load({ preserve: true });
     } catch (e) {
       if (live && currentEpoch === epoch) notify(e.message, true);
     } finally {
@@ -826,6 +961,7 @@ export function createExplorer({
       }
       container = el;
       live = true;
+      trashMode = false;
       document.body.classList.add("explorer-open");
       show();
       chrome();

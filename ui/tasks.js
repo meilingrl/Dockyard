@@ -10,6 +10,27 @@ const labels = {
   "awaiting-reconciliation": "远端状态待确认",
 };
 const path = (value) => value?.path || (typeof value === "string" ? value : "");
+export const isRecycle = (t) =>
+  ["recycle", "recycle-restore"].includes(t?.kind);
+const recycleCount = (t) => t.sources?.length || t.entryIds?.length || 0;
+// Where a task's items go, for cards and the file tray.
+export function taskTarget(t) {
+  if (t.kind === "recycle") return "这台 Mac 的废纸篓";
+  if (t.kind === "recycle-restore") return "原位置（同名时自动保留两份）";
+  return t.destination?.path || t.repository || "备份仓库";
+}
+export function taskSuccess(t) {
+  if (t.kind === "recycle") return "已移到废纸篓，可在 Dockyard 废纸篓中恢复";
+  if (t.kind === "recycle-restore") {
+    const renamed = (t.itemResults || []).filter((i) => i.renamed).length;
+    return renamed ? `已恢复，${renamed} 项因同名已改名` : "已恢复到原位置";
+  }
+  return ["selected-copy", "transfer"].includes(t.kind)
+    ? "内容核验通过"
+    : t.kind === "backup"
+      ? "快照已保存"
+      : "恢复并核验完成";
+}
 export function taskStatus(t) {
   if (t.status === "queued") return `排队第 ${t.queuePosition || "—"} 项`;
   if (t.status === "awaiting-reconciliation")
@@ -23,6 +44,20 @@ export function taskStatus(t) {
 export function taskAdvice(t) {
   const failed = t.itemResults?.find((i) => i.status === "failed");
   const code = t.errorCode || failed?.errorCode;
+  if (isRecycle(t) && ["failed", "interrupted", "stopped"].includes(t.status)) {
+    const itemCode = failed?.errorCode;
+    if (itemCode === "helper-unavailable")
+      return "回收助手不可用，项目未被移动或删除。重新安装 Dockyard 后重试。";
+    if (itemCode === "located-unknown")
+      return "该项目已不在原位置，应在系统废纸篓中，但 Dockyard 找不到它；可在 Finder 的废纸篓中查找。";
+    if (itemCode === "missing")
+      return "该项目已不在废纸篓（可能已在 Finder 中清空或移走），无法恢复。";
+    if (itemCode === "parent-missing")
+      return "原文件夹已不存在。Dockyard 不会自动创建上级文件夹；可先新建该文件夹再重试。";
+    return t.kind === "recycle"
+      ? "未处理的项目仍在原位置；已移到废纸篓的项目可在 Dockyard 废纸篓中恢复。继续会跳过已移入的项目，不会重复移动。"
+      : "未恢复的项目仍在废纸篓；已恢复的项目不会再次恢复。检查原因后重试。";
+  }
   if (code === "PROTOCOL_MISMATCH")
     return t.status === "awaiting-reconciliation"
       ? "远端执行器版本不兼容。更新 Dockyard 的 Pi 执行器后重新查询状态。"
@@ -58,6 +93,9 @@ export function taskAdvice(t) {
   return "";
 }
 export function taskTitle(t) {
+  if (t.kind === "recycle") return `移到废纸篓 · ${recycleCount(t)} 项`;
+  if (t.kind === "recycle-restore")
+    return `从废纸篓恢复 · ${recycleCount(t)} 项`;
   return t.kind === "backup"
     ? "版本备份"
     : t.kind === "restore"
@@ -69,9 +107,13 @@ export function taskTitle(t) {
 export function taskProgress(t, bytes) {
   const p = t.progress || {};
   const phase =
-    { copying: "正在复制", verifying: "正在核验", scanning: "正在检查" }[
-      p.phase
-    ] || "正在执行";
+    {
+      copying: "正在复制",
+      verifying: "正在核验",
+      scanning: "正在检查",
+      trashing: "正在移到废纸篓",
+      restoring: "正在恢复",
+    }[p.phase] || "正在执行";
   const current =
     p.name || path(t.itemResults?.find((i) => i.status === "running")?.source);
   return [
@@ -113,13 +155,30 @@ export function taskHTML(t, { esc, bytes, date }) {
       : 0;
   const details = (key, title, body) =>
     `<details data-key="${key}" data-task-details="${esc(t.id)}:${key}"><summary>${title}</summary>${body}</details>`;
+  const doneLabel =
+    t.kind === "recycle"
+      ? "已移到废纸篓"
+      : t.kind === "recycle-restore"
+        ? "已恢复"
+        : "已核验";
   const itemHTML = (list) =>
-    `<ul class="task-items">${list.map((i, index) => `<li data-key="item-${index}"><span class="status ${esc(i.status)}">${esc({ "not-started": "未执行", running: "处理中", completed: "已核验", failed: "未完成" }[i.status] || i.status)}</span><div>${esc(path(i.source))}<br><span class="muted">→ ${esc(path(i.target))}</span>${i.status === "failed" ? `<p>${esc(taskAdvice({ ...t, itemResults: [i], errorCode: i.errorCode, status: "failed" }))}</p>` : ""}</div></li>`).join("")}</ul>`;
+    `<ul class="task-items">${list.map((i, index) => `<li data-key="item-${index}"><span class="status ${esc(i.status)}">${esc({ "not-started": isRecycle(t) ? "未处理" : "未执行", running: "处理中", completed: doneLabel, failed: "未完成" }[i.status] || i.status)}</span><div>${esc(t.kind === "recycle-restore" ? i.originalPath || path(i.source) : path(i.source))}${i.target ? `<br><span class="muted">→ ${esc(path(i.target))}</span>` : isRecycle(t) && i.status !== "completed" ? `<br><span class="muted">${t.kind === "recycle" ? "仍在原位置" : "仍在废纸篓"}</span>` : !isRecycle(t) ? `<br><span class="muted">→ ${esc(path(i.target))}</span>` : ""}${i.renamed ? `<p class="task-renamed">同名自动保留两份：${esc(i.renamed.from)} → ${esc(i.renamed.to)}</p>` : ""}${i.status === "failed" ? `<p>${esc(isRecycle(t) && i.error ? i.error : taskAdvice({ ...t, itemResults: [i], errorCode: i.errorCode, status: "failed" }))}</p>` : ""}</div></li>`).join("")}</ul>`;
   const logs = (record) =>
     `<pre>${esc([record.error, ...(record.logs || []), ...(record.itemResults || []).filter((i) => i.error).map((i) => path(i.target) + ": " + i.error)].filter(Boolean).join("\n") || "没有原始日志")}</pre>`;
   const failed = items.find((i) => i.status === "failed");
   const errorPath = t.errorPath || path(failed?.target);
-  return `<article class="card task" data-key="${esc(t.id)}" data-task-card="${esc(t.id)}" tabindex="-1"><div class="task-head"><div><span class="task-name">${esc(taskTitle(t))}</span> <span class="status ${esc(t.status)}">${esc(taskStatus(t))}</span></div><div class="task-actions">${taskActions(t, esc)}</div></div><div class="task-path">${esc(t.sources?.map((s) => s.path).join(" · ") || path(t.source) || t.snapshot || "")}<br>→ ${esc(t.destination?.path || t.repository || "备份仓库")}</div><div class="task-meta"><span>${esc(date(t.createdAt))}</span><span>${t.executionOwner === "remote" ? "Pi 独立执行" : "由这台 Mac 执行"}</span><span>${t.attemptId ? `第 ${t.attempts || 1} 次尝试` : t.status === "queued" ? "等待开始" : "执行记录"}</span>${t.lastObservedAt ? `<span>远端确认 ${esc(date(t.lastObservedAt))}</span>` : ""}</div>${active ? `<div data-key="progress" class="task-progress"><p>${esc(taskProgress(t, bytes))}</p><div class="bar" aria-label="当前项目字节进度"><i style="width:${ratio}%"></i></div><small>字节进度属于当前项目；完成以内容核验为准。</small></div>` : ""}${t.status === "completed" ? `<p class="task-success">${["selected-copy", "transfer"].includes(t.kind) ? "内容核验通过" : t.kind === "backup" ? "快照已保存" : "恢复并核验完成"}</p>` : ""}${taskAdvice(t) ? `<div data-key="advice" class="task-guidance">${esc(taskAdvice(t))}${errorPath ? `<div class="task-conflict-path">待检查路径：${esc(errorPath)}</div>` : ""}</div>` : ""}${done && t.status !== "completed" ? `<p class="task-partial">部分成功：${done} / ${items.length} 项已核验，已复制内容保留。</p>` : ""}${items.length ? details("items", `逐项结果 · ${done} / ${items.length} 项已核验`, itemHTML(items)) : ""}${t.attemptHistory?.length ? details("history", `历史尝试 · ${t.attemptHistory.length} 次`, t.attemptHistory.map((a, i) => `<section class="task-attempt" data-key="attempt-${esc(a.attemptId || i)}"><h4>第 ${i + 1} 次 · ${esc(taskStatus(a))}</h4><p class="muted">${esc(date(a.startedAt))} → ${esc(date(a.endedAt))}</p>${itemHTML(a.itemResults || [])}${details("history-log-" + i, "原始执行日志", logs(a))}</section>`).join("")) : ""}${t.error || t.logs?.length || failed?.error ? details("logs", "原始执行日志", logs(t)) : ""}</article>`;
+  return `<article class="card task" data-key="${esc(t.id)}" data-task-card="${esc(t.id)}" tabindex="-1"><div class="task-head"><div><span class="task-name">${esc(taskTitle(t))}</span> <span class="status ${esc(t.status)}">${esc(taskStatus(t))}</span></div><div class="task-actions">${taskActions(t, esc)}</div></div><div class="task-path">${esc(
+    t.sources?.map((s) => s.path).join(" · ") ||
+      (t.kind === "recycle-restore"
+        ? items
+            .map((i) => i.originalPath)
+            .filter(Boolean)
+            .join(" · ")
+        : "") ||
+      path(t.source) ||
+      t.snapshot ||
+      "",
+  )}<br>→ ${esc(taskTarget(t))}</div><div class="task-meta"><span>${esc(date(t.createdAt))}</span><span>${t.executionOwner === "remote" ? "Pi 独立执行" : "由这台 Mac 执行"}</span><span>${t.attemptId ? `第 ${t.attempts || 1} 次尝试` : t.status === "queued" ? "等待开始" : "执行记录"}</span>${t.lastObservedAt ? `<span>远端确认 ${esc(date(t.lastObservedAt))}</span>` : ""}</div>${active ? `<div data-key="progress" class="task-progress"><p>${esc(taskProgress(t, bytes))}</p><div class="bar" aria-label="当前项目字节进度"><i style="width:${ratio}%"></i></div><small>字节进度属于当前项目；完成以内容核验为准。</small></div>` : ""}${t.status === "completed" ? `<p class="task-success">${esc(taskSuccess(t))}</p>` : ""}${taskAdvice(t) ? `<div data-key="advice" class="task-guidance">${esc(taskAdvice(t))}${errorPath ? `<div class="task-conflict-path">待检查路径：${esc(errorPath)}</div>` : ""}</div>` : ""}${isRecycle(t) && t.status !== "completed" && items.length && t.status !== "queued" ? `<p class="task-partial">${t.kind === "recycle" ? `已移到废纸篓 ${done} 项；未移动 ${items.length - done} 项，仍在原位置。` : `已恢复 ${done} 项；未恢复 ${items.length - done} 项，仍在废纸篓。`}</p>` : done && t.status !== "completed" ? `<p class="task-partial">部分成功：${done} / ${items.length} 项已核验，已复制内容保留。</p>` : ""}${items.length ? details("items", `逐项结果 · ${done} / ${items.length} 项${isRecycle(t) ? doneLabel : "已核验"}`, itemHTML(items)) : ""}${t.attemptHistory?.length ? details("history", `历史尝试 · ${t.attemptHistory.length} 次`, t.attemptHistory.map((a, i) => `<section class="task-attempt" data-key="attempt-${esc(a.attemptId || i)}"><h4>第 ${i + 1} 次 · ${esc(taskStatus(a))}</h4><p class="muted">${esc(date(a.startedAt))} → ${esc(date(a.endedAt))}</p>${itemHTML(a.itemResults || [])}${details("history-log-" + i, "原始执行日志", logs(a))}</section>`).join("")) : ""}${t.error || t.logs?.length || failed?.error ? details("logs", "原始执行日志", logs(t)) : ""}</article>`;
 }
 // Keep unchanged nodes (and details, focus, scroll and text selection) alive on polls.
 export function patchHTML(container, html) {

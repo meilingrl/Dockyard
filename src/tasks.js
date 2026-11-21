@@ -389,7 +389,8 @@ export class TaskManager {
             !this.closed &&
             !controller.signal.aborted &&
             t.executionOwner === "local" &&
-            t.kind !== "restore" &&
+            // Restore and recycle failures are not transient (contract §5).
+            !["restore", "recycle", "recycle-restore"].includes(t.kind) &&
             ["EAGAIN", "EBUSY"].includes(failure?.code) &&
             (t.autoRetries || 0) < 2
           ) {
