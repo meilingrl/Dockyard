@@ -463,3 +463,130 @@ test("late observation cannot overwrite a superseding attempt or its persisted s
   assert.equal(stored.executionId, executionId);
   await m.shutdown();
 });
+test("dismiss hides only terminal records, keeps them on disk and never re-executes replays", async () => {
+  const dir = await fixture();
+  await mkdir(path.join(dir, "src"));
+  await writeFile(path.join(dir, "src", "keep"), "fixture-keep");
+  const seeded = ["failed", "stopped", "interrupted"].map((status) => ({
+    id: status,
+    kind: "transfer",
+    status,
+    schemaVersion: 1,
+  }));
+  seeded.push({
+    id: "remote-wait",
+    kind: "transfer",
+    source: { device: "pi" },
+    destination: { device: "pi" },
+    connection: config,
+    status: "running",
+  });
+  await writeFile(path.join(dir, "tasks.json"), JSON.stringify(seeded));
+  let launches = 0,
+    release;
+  const gate = new Promise((resolve) => (release = resolve));
+  const m = new TaskManager(
+    dir,
+    async (t) => {
+      launches++;
+      if (t.hold) await gate;
+      return { verified: true };
+    },
+    { reconcile: async () => ({ status: "running" }) },
+  );
+  await m.init();
+  assert.equal(m.get("remote-wait").status, "awaiting-reconciliation");
+  const refuse = (id, pattern) => {
+    assert.throws(
+      () => m.dismiss(id),
+      (e) => e.code === "TASK_ACTIVE" && pattern.test(e.message),
+    );
+    assert.ok(m.list().some((t) => t.id === id));
+  };
+  refuse("remote-wait", /等待执行端确认/);
+  m.get("remote-wait").status = "completed"; // confirmed elsewhere; unblock queue
+  const spec = { kind: "selected-copy", requestId: "replay", hold: true };
+  const running = m.create(spec);
+  const queued = m.create({ kind: "transfer" });
+  await tick();
+  assert.equal(m.get(running.id).status, "running");
+  refuse(running.id, /停止/);
+  refuse(queued.id, /取消排队/);
+  release();
+  await m.wait(queued.id);
+  assert.equal(launches, 2);
+  for (const id of ["failed", "stopped", "interrupted", running.id]) {
+    const t = m.dismiss(id);
+    assert.ok(t.dismissedAt);
+    assert.equal(m.dismiss(id).dismissedAt, t.dismissedAt);
+  }
+  assert.throws(() => m.retry("failed"), /已移出列表/);
+  const visible = m.list().map((t) => t.id);
+  assert.deepEqual(visible.sort(), [queued.id, "remote-wait"].sort());
+  assert.equal(m.create(spec).id, running.id);
+  await tick();
+  assert.equal(launches, 2);
+  await m.shutdown();
+  const restarted = new TaskManager(dir, async () => {
+    launches++;
+    return { verified: true };
+  });
+  await restarted.init();
+  assert.equal(restarted.list().length, 2);
+  assert.equal(restarted.get("failed").status, "failed");
+  assert.ok(restarted.get(running.id).dismissedAt);
+  assert.equal(restarted.create(spec).id, running.id);
+  await tick();
+  assert.equal(launches, 2);
+  assert.equal(
+    await readFile(path.join(dir, "src", "keep"), "utf8"),
+    "fixture-keep",
+  );
+  const stored = JSON.parse(await readFile(path.join(dir, "tasks.json"), "utf8"));
+  assert.equal(stored.length, 6);
+  await restarted.shutdown();
+});
+test("dismiss surfaces storage failure and leaves the record visible", async () => {
+  const dir = await fixture();
+  await writeFile(
+    path.join(dir, "tasks.json"),
+    JSON.stringify([{ id: "done", kind: "transfer", status: "completed" }]),
+  );
+  let fail = false;
+  const m = new TaskManager(dir, undefined, {
+    write: (f, v) => {
+      if (fail) throw Object.assign(Error("fixture full"), { code: "ENOSPC" });
+      writeJSON(f, v);
+    },
+  });
+  await m.init();
+  fail = true;
+  assert.throws(() => m.dismiss("done"), /fixture full/);
+  assert.equal(m.get("done").dismissedAt, undefined);
+  assert.equal(m.list().length, 1);
+});
+test("remote dismissed record that returns to reconciliation reappears in list", async () => {
+  const dir = await fixture();
+  await writeFile(
+    path.join(dir, "tasks.json"),
+    JSON.stringify([
+      {
+        id: "r",
+        kind: "transfer",
+        source: { device: "pi" },
+        destination: { device: "pi" },
+        connection: config,
+        status: "interrupted",
+        schemaVersion: 1,
+        dismissedAt: "2026-11-12T00:00:00.000Z",
+      },
+    ]),
+  );
+  const m = new TaskManager(dir, undefined, {
+    reconcile: async () => ({ status: "offline" }),
+  });
+  await m.init();
+  assert.equal(m.get("r").status, "awaiting-reconciliation");
+  assert.deepEqual(m.list().map((t) => t.id), ["r"]);
+  await m.shutdown();
+});

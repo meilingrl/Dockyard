@@ -1,4 +1,5 @@
-import { lstat, realpath } from "node:fs/promises";
+import { access, lstat, readdir, realpath, statfs } from "node:fs/promises";
+import { constants } from "node:fs";
 import path from "node:path";
 import { binary, endpoint, environment, run, ssh, quote } from "./engine.js";
 
@@ -94,6 +95,57 @@ export async function validateSelection(c, t) {
     items.push({ source, target, directory: info.directory });
   }
   return { sources: items.map((x) => x.source), destination, items };
+}
+
+// Bytes under a local path (no symlink following); null when too large to walk cheaply.
+async function localSize(p, budget = { entries: 20000 }) {
+  const s = await lstat(p);
+  if (!s.isDirectory()) return s.isFile() ? s.size : 0;
+  let total = 0;
+  for (const name of await readdir(p)) {
+    if (--budget.entries < 0) return null;
+    const child = await localSize(path.join(p, name), budget);
+    if (child === null) return null;
+    total += child;
+  }
+  return total;
+}
+// rclone's same-volume clone path on APFS reports permission/space failures as
+// "errno -1". Only a positive local check replaces the raw message.
+async function diagnoseLocalFailure(item) {
+  if (item.target.device !== "local") return null;
+  try {
+    const parent = path.posix.dirname(item.target.path);
+    const dirs = [parent];
+    const existing = await lstat(item.target.path).catch(() => null);
+    if (existing?.isDirectory()) dirs.push(item.target.path);
+    for (const dir of dirs)
+      try {
+        await access(dir, constants.W_OK);
+      } catch (e) {
+        if (e.code === "EACCES" || e.code === "EPERM" || e.code === "EROFS")
+          return {
+            errorCode: "DESTINATION_NOT_WRITABLE",
+            error: "目标文件夹不可写，未能写入此项目；已完成的项目保留",
+            errorPath: dir,
+          };
+      }
+    if (item.source.device !== "local") return null;
+    const needed = await localSize(item.source.path);
+    if (needed === null) return null;
+    const present = existing ? ((await localSize(item.target.path)) ?? 0) : 0;
+    const fs = await statfs(parent);
+    const free = Number(fs.bavail) * Number(fs.bsize);
+    if (free < needed - present)
+      return {
+        errorCode: "DESTINATION_NO_SPACE",
+        error: "目标磁盘空间不足，未能写入此项目；已完成的项目保留",
+        errorPath: parent,
+      };
+  } catch {
+    /* Diagnosis is best effort; fall back to the original error. */
+  }
+  return null;
 }
 
 // Selected-copy is client-attached, including Pi → Pi. TaskManager persists it;
@@ -214,10 +266,24 @@ export async function copySelection(
       });
       item.status = "completed";
       onItemResult({ ...item });
-    } catch (error) {
+    } catch (caught) {
+      let error = caught;
+      const diagnosis = signal?.aborted
+        ? null
+        : await diagnoseLocalFailure(item);
+      if (diagnosis) {
+        // Keep rclone's raw output in the task log; the main message names the cause.
+        onLog("原始错误：" + String(caught.message).slice(0, 4000));
+        error = Object.assign(new Error(diagnosis.error), {
+          code: diagnosis.errorCode,
+          errorPath: diagnosis.errorPath,
+          cause: caught,
+        });
+      }
       item.status = "failed";
       item.error = error.message;
       if (error.code) item.errorCode = error.code;
+      if (error.errorPath) item.errorPath = error.errorPath;
       onItemResult({ ...item });
       throw error;
     }

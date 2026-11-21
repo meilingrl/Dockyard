@@ -52,7 +52,7 @@ try {
   await page.getByRole("button", { name: "粘贴 ⌘V", exact: true }).click();
   await page
     .locator("#ex-transfer")
-    .getByText("已完成 · 核验通过", { exact: true })
+    .getByText("内容核验通过", { exact: true })
     .waitFor({ timeout: 30000 });
   assert.equal(
     await readFile(dir + "/target/example.txt", "utf8"),
