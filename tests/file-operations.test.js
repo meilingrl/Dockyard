@@ -7,6 +7,7 @@ import {
   readFile,
   stat,
   symlink,
+  chmod,
 } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -224,3 +225,57 @@ test("dangling destination symlinks are rejected before copying", async () => {
     }),
   );
 });
+test(
+  "unwritable destination is reported as DESTINATION_NOT_WRITABLE, keeping completed items",
+  { skip: process.getuid?.() === 0 },
+  async () => {
+    const b = await fixture();
+    await writeFile(b + "/source/a", "first");
+    await mkdir(b + "/source/folder");
+    await writeFile(b + "/source/folder/nested", "second");
+    await mkdir(b + "/target/folder");
+    await chmod(b + "/target/folder", 0o555);
+    const items = [],
+      logs = [];
+    try {
+      await assert.rejects(
+        files.copySelection(
+          config,
+          {
+            sources: [local(b + "/source/a"), local(b + "/source/folder")],
+            destination: local(b + "/target"),
+          },
+          {
+            onItemResult: (i) => (items[i.index] = i),
+            onLog: (l) => logs.push(l),
+          },
+        ),
+        (e) =>
+          e.code === "DESTINATION_NOT_WRITABLE" &&
+          e.errorPath === b + "/target/folder" &&
+          /不可写/.test(e.message),
+      );
+      assert.equal(items[0].status, "completed");
+      assert.equal(items[1].status, "failed");
+      assert.equal(items[1].errorCode, "DESTINATION_NOT_WRITABLE");
+      assert.ok(logs.some((l) => l.startsWith("原始错误：")));
+      // Whole destination unwritable: same clear code for a single file.
+      await chmod(b + "/target", 0o555);
+      await writeFile(b + "/source/b", "third");
+      await assert.rejects(
+        files.copySelection(config, {
+          sources: [local(b + "/source/b")],
+          destination: local(b + "/target"),
+        }),
+        (e) =>
+          e.code === "DESTINATION_NOT_WRITABLE" &&
+          e.errorPath === b + "/target",
+      );
+    } finally {
+      await chmod(b + "/target", 0o755);
+      await chmod(b + "/target/folder", 0o755);
+    }
+    assert.equal(await readFile(b + "/target/a", "utf8"), "first");
+    await assert.rejects(stat(b + "/target/b"));
+  },
+);

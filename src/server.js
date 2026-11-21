@@ -21,7 +21,7 @@ import {
   validateSelection,
   renameItem,
 } from "./file-operations.js";
-import { remoteStatus } from "./remote.js";
+import { remoteStatus, remoteCancel, remoteTransfer } from "./remote.js";
 import { TaskManager } from "./tasks.js";
 import { Backup } from "./backup.js";
 const root = path.resolve(import.meta.dirname, "..");
@@ -78,7 +78,10 @@ export async function startServer({
     dir,
     async (t, options) => {
       const frozen = taskConfig(t);
-      if (t.kind === "selected-copy") return copySelection(frozen, t, options);
+      if (t.kind === "selected-copy")
+        return t.executionOwner === "remote"
+          ? remoteTransfer(frozen, t, options)
+          : copySelection(frozen, t, options);
       if (t.kind === "transfer") {
         if (t.source.device === "pi" && t.destination.device === "pi") {
           const { remoteTransfer } = await import("./remote.js");
@@ -96,7 +99,10 @@ export async function startServer({
         );
       throw new Error("未知任务");
     },
-    { reconcile: (t) => remoteStatus(t.connection, t) },
+    {
+      reconcile: (t) => remoteStatus(t.connection, t),
+      cancel: (t) => remoteCancel(t.connection, t),
+    },
   );
   await tasks.init();
   const publicConfig = () => {
@@ -157,6 +163,7 @@ export async function startServer({
           "/app.js": "app.js",
           "/style.css": "style.css",
           "/explorer.js": "explorer.js",
+          "/tasks.js": "tasks.js",
           "/icons.js": "icons.js",
           "/explorer.css": "explorer.css",
           "/monitor.js": "monitor.js",
@@ -281,17 +288,26 @@ export async function startServer({
           connection: frozen,
           clientAttached: true,
         };
+        const allPi =
+          spec.destination.device === "pi" &&
+          Array.isArray(spec.sources) &&
+          spec.sources.length > 0 &&
+          spec.sources.every((s) => s.device === "pi");
+        if (previous?.protocolVersion === 2 || (!previous && allPi))
+          Object.assign(spec, {
+            executionOwner: "remote",
+            protocolVersion: 2,
+            clientAttached: false,
+          });
         if (previous) return json(res, tasks.create(spec), 201);
         const selection = await validateSelection(frozen, spec);
         return json(
           res,
           tasks.create({
-            kind: "selected-copy",
-            requestId: body.requestId,
+            ...spec,
             sources: selection.sources,
             destination: selection.destination,
             connection: frozen,
-            clientAttached: true,
           }),
           201,
         );
@@ -359,7 +375,10 @@ export async function startServer({
         taskConfig(tasks.get(body.id));
         return json(res, tasks.retry(body.id));
       }
-      if (route === "POST /api/stop") return json(res, tasks.stop(body.id));
+      if (route === "POST /api/dismiss")
+        return json(res, tasks.dismiss(body.id));
+      if (route === "POST /api/stop")
+        return json(res, await tasks.stop(body.id));
       if (route === "POST /api/backup/init")
         return json(res, await backup().init());
       if (route === "GET /api/snapshots")

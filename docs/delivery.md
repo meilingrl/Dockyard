@@ -110,6 +110,64 @@
 
 实现提交 `d6278ca` 已推送；功能 PR #2：https://github.com/meilingrl/Dockyard/pull/2 ，待合并。`work/queue-acceptance/pr-body.md` 是本次提交正文，提交后不再运行依赖，保留复查。后续入口为 A2/A3，不从头重复 A0/A1。
 
+
+## 第二批 A2/A3：Pi 独立复制与任务交互（2026-11-05）
+
+用户授权合并 PR #2，main 合并提交为 `3f83578`；功能分支 `feat/pi-independent-tasks`。pi_worker_v2 子代理单写 worker/适配器/任务管理/API/桌面退出行为，task_experience 单写任务页/文件页任务条；主代理确定共享字段、文档和整体验收，pi_review 独立审查。
+
+实现：协议 v2 的 Pi 选中复制、executionId 锁和去重、逐项核验结果、重连自动观察、重连后确认停止。确认 absent 会保存执行 ID 墓碑以拒绝迟到启动；旧 selected-copy 不重解释为远端任务。任务页按执行/排队/待处理/结束分组，提供当前项进度、失败路径、操作建议、原始日志与历史尝试；文件页任务条可直接跳转详情。增量更新保留展开、滚动、筛选与选择。沿用 rclone，不引入自写数据传输器；UI 参考 Files 固定源码中按操作身份跟踪进度、逐项回调及上下文操作资格，未复制上游源码。
+
+验证：最终 npm test 53/53，通过真实 Python worker + rclone 混合复制/空目录/冲突/五个并发启动只执行一次、退出 client manager 后执行继续、新 manager 自动读取终态、重连后确认取消、Unicode/#/空格与链接保护。覆盖协议不兼容、旧记录归属、取消串行占位、迟到查询、缺失任务墓碑及停止/完成竞态。主代理正常打开隔离 Mac 包，用 CUA 实际复制四项，第三项冲突后显示 2/4 成功与明确路径；再次重试保留上轮结果，原日志默认折叠，历史可展开。回到文件页仍保留 ready 筛选、选中项与路径；重开读到同一任务记录。磁盘检查两项 SHA256 一致、原冲突目标和全部源保留。
+
+审查修复：远端停止期间占用串行槽；worker 异常终止并等待子进程；启动交接记录 unknown 而非伪终态；未知/离线提供请求停止；取消遇完成时保留真实完成结果；查询失败不更新“远端确认”时间。限定复核无剩余重要问题。硬杀发生在子进程身份登记交接窗口仍需人工核查，保守阻塞而不自动重启。
+
+环境与边界：首次 SSH 探测被关闭，用户明确 Pi 不在当前局域网，此后停止探测。没有部署 Pi worker、没有更新正式安装版，没有真实 Linux/网络断连验收或 A4 数十 GB 压测。本批完成实现、本机真实执行器和 Mac 本地交互验证；Pi 联动验收仍待设备可达。部署步骤及回退要求已追加到 deployment.md。
+
+临时资产：work/a2-a3-acceptance 为本批生成源、冲突目标和隔离状态，保留复查；系统临时 dockyard-v2-*、dockyard-reconnect-* 等为生成 worker 夹具。截图在聊天 outputs 的 Dockyard-A3-任务结果.png。dist 为开发打包产物，不是已发布升级；无用户资产清理。
+
+最终构建 `npm run package` 成功，局域网声明与签名检查 2/2。Mac CUA 验收后最终额外修改仅为 worker 取消竞态与对应后端回归；UI 代码未变化，最终包已重新生成。真实 Pi 不可达，功能 PR 保持草稿，待部署/实机闭环后转为可合并。
+
+实现提交 `e827c03` 已推送，草稿 PR #3：https://github.com/meilingrl/Dockyard/pull/3 。work/a2-a3-acceptance/pr-body.md 为提交正文，提交后不再有运行依赖，保留复查。设备可达后从此 PR 的 Pi 实机验收继续，不重做已完成的本机开发。
+
+## A2/A3 Pi 实机验收（2026-11-12）
+
+环境：Mac 回到 Pi 所在 Wi-Fi，按本机网络规则（`~/Documents/Codex/AGENTS.md`）只读核对后经 en0 直连，未改代理/TUN/PF。worker v2 部署与回退见 [deployment](deployment.md)。分支 `feat/pi-independent-tasks`，业务代码未改。
+
+真实 Pi 脚本验收（验证子代理编写 `tests/pi-selected-acceptance.mjs`，手动运行，不入 `npm test`；主代理抽查证据）：七项全部通过。① TaskManager + 真实 ssh 混合选择：completed/completed/failed，冲突原文件、外层名、空目录保留，哈希一致；② 有 childPid 时 SIGKILL 客户端进程组，Pi 上 rclone 以同一 /proc 启动时间继续，新客户端经 awaiting-reconciliation 自动 completed，未再次 launch，1 GiB 复制+核验约 16 s；③ 重开后停止，worker 确认后才 stopped，Pi 上子进程消失，身份字段含启动时间；④ 5 路并发 launch 同 pid，一次执行，不同 spec 同 id 被拒（EXECUTION_ID_CONFLICT）；⑤ 未启动 id 为 absent 并拒绝迟到 launch；⑥ 旧 `validation-1793800599925` 按旧记录查询为 completed，未 launch；⑦ 协议检查通过。命令日志共 11 次 launch，与场景设计一致。`npm test` 53/53。证据：`work/pi-v2-acceptance-20261111-160918/run-1794413358103/`（目录时间戳为 UTC）。
+
+UI 联动（主代理，`npm run serve` + 隔离 `DOCKYARD_DATA=work/a3-pi-ui-20261112/state`，内置浏览器操作）：Pi 标签浏览夹具、多选三项复制、粘贴到含不同同名文件的目标；任务记录为 remote/protocolVersion 2，Pi 上 worker 独立执行。停止服务器后重开，任务页“需要处理”显示部分成功 1/3、待检查冲突路径、Pi 独立执行与逐项 已核验/未完成/未执行。磁盘核对：源未变，原 `note #1.txt` 未覆盖，大文件哈希一致，无残留进程。该次复制在停止服务器前已结束，因此 UI 未截到“观察断开→仍在执行”的中间态；该路径由脚本场景②覆盖。
+
+观察：同类型文件冲突报 COPY_OR_VERIFY_FAILED 而非专门冲突码，item error 含原始 rclone 多行日志（含 “Config file not found” notice），只影响展示，UI 已给出可读说明。
+
+未覆盖：Pi 运行中重启、真实 Wi-Fi 断开、磁盘满、worker 登记子进程窗口硬杀、核验阶段停止、Pi 上目标链接拒绝（仅本机测试）、v1 回退演练、打包应用正常启动下的 Pi 流程（本次为 serve 模式浏览器）、用户体验接受。
+
+临时资产（保留复查，非备份）：Pi `/srv/pi5-data/private/dockyard-validation/a2-v2-20261111-160918/`（约 2.1 GiB）与 `a3-ui-20261112/`（约 0.6 GiB，含 manifest-before/after）；runtime `jobs/` 新增本次验收执行记录；本机 `work/pi-v2-acceptance-*`、`work/a3-pi-ui-20261112/`。B0 Pi 只读核对结果记在 B0 分支的 recovery-contract。
+
+## A3.1 用户实测反馈修复（2026-11-12）
+
+用户用 `npm start`（隔离 `DOCKYARD_DATA=work/user-test-20261112/state`）按测试清单完成 Pi→Pi、退出重开、冲突与重试、停止、Mac→Pi。肯定：启动快、整体好用。问题：新建/重命名不能回车确认；返回上一级难发现、首次使用不知道点哪里；任务记录无法移除（因列表反馈滞后多粘贴了一次）；排序箭头大小不一致；图标粗糙。
+
+修复（两个子代理按文件分工，主代理定移除契约并集成 ui/app.js）：
+- 任务“移出列表”：仅 completed/failed/stopped/interrupted 可移出，执行中/排队/待确认返回 TASK_ACTIVE；只设 `dismissedAt` 隐藏，tasks.json 保留记录，文件不动，requestId 重放仍返回原任务、不重复执行；移出后不能重试。若远端任务重启后回到 awaiting-reconciliation 会重新显示，避免隐藏记录阻塞队列。确认对话框说明文件保留。撤回已完成复制（删除目标文件）依赖 B1 可恢复删除，未做。
+- 对话框 Enter 确认、Esc 取消、自动聚焦，重命名预选主文件名（原 Enter 实际触发取消）。
+- 地址栏可点击路径段（点击空白/⌘L 编辑），图标按钮均有含快捷键的提示，Backspace/⌘↑ 上一级、⌘[ ⌘] 前进后退，空文件夹说明与“返回上一级”，状态栏操作提示，粘贴按钮显示“粘贴 N 项到此处”。
+- 粘贴提交中禁用并显示“正在加入任务…”，提交后立即刷新任务栏（实测 paste 0.8 s 后即刷新；原先依赖 2.5 s 轮询），目标为当前文件夹的任务完成时自动刷新列表；已有相同未结束任务时先确认（默认焦点在取消）。
+- 图标换为 Lucide（lucide-static@0.460.0，ISC，逐个 SVG 内嵌，无新依赖，许可证 `ui/vendor/LUCIDE-LICENSE.txt`）；排序方向统一为同一 chevron；一致性：图标 16px/描边 1.75、控件高 30px、全局 label 边距导致的错位、近白通知文字、次级按钮边框、旧绿灰色、10px 小字等。
+
+验证：`npm test` 57/57（新增 4 项移出相关）；`node tests/ui.mjs` 通过（顺带修正其已过时的完成文案断言）。主代理在 serve 模式内置浏览器连接真实 Pi（状态为用户测试记录的副本 `work/ui-verify-20261112/state`）：路径段、移出确认与 tasks.json 保留、Pi 上新建文件夹回车确认（`a3-ui-20261112/enter-test`）、空文件夹提示与粘贴标签、粘贴后任务栏刷新与完成后自动刷新均通过。子代理截图在 `work/ui-polish-20261112/`。
+
+未验证：Electron 窗口下的观感（用户复测）、窄窗口布局、重复粘贴确认在真实 Pi 未结束任务上的触发（子代理以模拟排队任务验证）。界面无深色模式。
+
+用户体验接受（2026-11-12）：用户表示 A3.1 属小改动，不再实机复测，同意继续推进；据此记 A3 用户体验接受。A3.1 在 Electron 窗口中的观感仍仅有主代理 serve 模式浏览器证据。此确认不包括合并 PR #3。
+
+## 合入前补充修复与 PR #3 合并（2026-11-13 / 2026-11-21）
+
+`9c2e507`（2026-11-13，验收后补充）：D1 本机 APFS 克隆失败时 rclone 只报 errno -1，现于本机目标做正向可写/剩余空间检查后给出 DESTINATION_NOT_WRITABLE / DESTINATION_NO_SPACE 与建议，原始输出留在日志；检查是尽力而为，失败时保留原错误。D2 客户端重启时把本机中断任务里仍为 running 的项目标为 failed/INTERRUPTED，远端项目仍由 worker 判定。
+
+合并前复核（2026-11-21，主代理）：阅读该提交源码；`npm test` 59/59，`npm run test:ui` 通过。未在真实 Pi 或 Electron 窗口复测该小改动；D1 磁盘满路径只有单元测试，由 A4 隔离卷场景实测。
+
+用户在 2026-11-21 会话中同意“先审查合并 PR #3，再做 A4”的优先级并授权主代理自主推进，据此合并 PR #3。安装版仍为 0.2，替换须经打包与正常启动验证。
+
 ## B0：回收与恢复方案选型（2026-11-10）
 
 分支 `docs/b0-recovery-contract`（基于 main `3f83578`，worktree `Dockyard/worktrees/b0-recovery-contract`）。Pi 经本机代理隧道（utun，198.18.0.1）TCP 可连但 SSH 握手被关闭，视为仍不可达；没有部署或探测 Pi，A2/A3 实机验收仍待执行。上游研究子代理起草，主代理审查并补充“源为挂载点”边界后集成为 [回收与恢复契约](recovery-contract.md)。
@@ -121,3 +179,7 @@
 临时资产：`work/b0-spike/run-c9e23a72`（worktree 内，ignored）保留两个已从废纸篓移回的夹具与日志。**一个 10 字节夹具 `dockyard-b0-spike-c9e23a72.txt`（内容 `B-c9e23a72`）在 ~/.Trash 中被系统改名，无法定位，仍在用户废纸篓**；子代理未绕过 TCC 列目录。需用户在 Finder 放回或自行删除；Dockyard 不清空废纸篓。
 
 待用户决定：恢复目标被占用时 B1 是否只做“失败+输入新名称”；Pi topdir 不可写时是否允许一次性管理员创建 `.Trash-<uid>`；Mac 取不到落点时是否接受仅 Finder 放回的降级（建议不接受）。B1 按契约 §8 拆为 B1-local 与 B1-remote。
+
+### B0 契约 v1 修订与路线整合（2026-11-22）
+
+需求会话与用户对齐的决定写入 [后续方向需求](requirements/next-direction.md)（B-1–B-13），本分支并入该文件并据此把契约修订为 [v1](recovery-contract.md)：v0 §7 三问已决（自动保留两份含恢复；Pi 回收区 `/srv/pi5-data/.Trash-1001`；不接受 `shell.trashItem` 降级，两种助手都不可行则 B1-local 阻塞）；Finder 样式 `name 2.ext`、文件夹整体改名不合并；暂无替换/跳过；回收区只显示用量、不自动清理；移动空间预检（+64 MiB，复用 PR #5 的 `NO_SPACE_MARGIN`）与“已移动/未移动”两组结果。没有未决问题阻塞 B1-local/B2a。创建 Pi 回收区的一次性 sudo 命令写在契约 §3.6，**尚未执行**，须用户在聊天中批准该条命令。路线表按需求 §2 重排，B1 拆为 B1-local/B1-remote，B2 拆为 B2a（Mac→Pi）/B2b，C3 拆为 C3a/C3b。纯文档批次，未改代码、未运行引擎测试、未接触 Pi。

@@ -4,11 +4,15 @@ import { readJSON, writeJSON } from "./store.js";
 const active = new Set(["running", "cancelling"]);
 const terminal = new Set(["completed", "failed", "stopped", "interrupted"]);
 const owner = (t) =>
-  t.kind === "transfer" &&
-  t.source?.device === "pi" &&
-  t.destination?.device === "pi"
+  t.executionOwner === "remote" &&
+  t.protocolVersion === 2 &&
+  t.kind === "selected-copy"
     ? "remote"
-    : "local";
+    : t.kind === "transfer" &&
+        t.source?.device === "pi" &&
+        t.destination?.device === "pi"
+      ? "remote"
+      : "local";
 const now = () => new Date().toISOString();
 function freezeSnapshot(value) {
   if (value && typeof value === "object") {
@@ -32,11 +36,20 @@ export class TaskManager {
   constructor(
     dir,
     execute,
-    { reconcile, write = writeJSON, retryDelayMs = 250 } = {},
+    {
+      reconcile,
+      cancel,
+      write = writeJSON,
+      retryDelayMs = 250,
+      reconcileDelayMs = 1500,
+    } = {},
   ) {
     this.file = path.join(dir, "tasks.json");
     this.execute = execute;
     this.reconcileRemote = reconcile;
+    this.cancelRemote = cancel;
+    this.reconcileDelayMs = reconcileDelayMs;
+    this.observerTimers = new Map();
     this.write = write;
     this.retryDelayMs = retryDelayMs;
     this.tasks = [];
@@ -69,6 +82,16 @@ export class TaskManager {
         t.status = "interrupted";
         t.endedAt = now();
         t.error = "客户端已重新启动，请继续重新检查并执行";
+        // The in-flight item cannot still be running; mirror the worker's STOPPED marking.
+        for (const item of t.itemResults)
+          if (item?.status === "running")
+            Object.assign(item, {
+              status: "failed",
+              error:
+                "客户端在处理此项时退出，目标可能有部分内容，继续时会重新检查",
+              errorCode: "INTERRUPTED",
+              errorPath: item.target?.path,
+            });
       }
       t.schemaVersion = 1;
     }
@@ -99,7 +122,19 @@ export class TaskManager {
     this.notify();
   }
   list() {
-    return [...this.tasks].reverse();
+    const queued = this.tasks
+      .filter((t) => t.status === "queued")
+      .sort((a, b) => (a.queueOrder || 0) - (b.queueOrder || 0));
+    // Dismissed records stay in tasks.json; only terminal ones are hidden, so a
+    // record that returns to awaiting-reconciliation (remote restart) reappears.
+    return [...this.tasks]
+      .reverse()
+      .filter((t) => !(t.dismissedAt && terminal.has(t.status)))
+      .map((t) => ({
+        ...t,
+        queuePosition:
+          t.status === "queued" ? queued.indexOf(t) + 1 : undefined,
+      }));
   }
   get(id) {
     const t = this.tasks.find((t) => t.id === id);
@@ -197,7 +232,9 @@ export class TaskManager {
       this.closed ||
       this.storageError ||
       this.pending.size ||
-      this.tasks.some((t) => t.status === "awaiting-reconciliation")
+      this.tasks.some(
+        (t) => t.status === "awaiting-reconciliation" || active.has(t.status),
+      )
     )
       return;
     const t = this.tasks
@@ -248,6 +285,10 @@ export class TaskManager {
       "error",
       "result",
       "nextAttemptAt",
+      "remoteState",
+      "lastObservedAt",
+      "errorCode",
+      "errorPath",
     ])
       delete t[k];
     t.progress = {};
@@ -319,6 +360,8 @@ export class TaskManager {
         } catch (e) {
           failure = e;
           t.error = e.message;
+          t.errorCode = e.code;
+          t.errorPath = e.errorPath;
           if (t.executionOwner === "remote")
             t.status = terminal.has(e.remoteStatus)
               ? e.remoteStatus
@@ -372,15 +415,38 @@ export class TaskManager {
       .finally(() => {
         this.controllers.delete(t.id);
         this.pending.delete(t.id);
+        if (t.status === "awaiting-reconciliation") {
+          t.remoteState = "unknown";
+          this.observeLater(t);
+        }
         this.notify();
         this.schedule();
       });
     this.pending.set(t.id, p);
     return t;
   }
+  dismiss(id) {
+    const t = this.get(id);
+    if (t.dismissedAt && terminal.has(t.status)) return t;
+    if (!terminal.has(t.status))
+      throw Object.assign(
+        new Error(
+          t.status === "queued"
+            ? "任务仍在排队，请先取消排队后再移出列表"
+            : "任务仍在执行或等待执行端确认，请先停止并等待确认后再移出列表",
+        ),
+        { code: "TASK_ACTIVE" },
+      );
+    this.checkWritable();
+    this.transaction(t, () => {
+      t.dismissedAt = now();
+    });
+    return t;
+  }
   retry(id) {
     const t = this.get(id);
     this.checkWritable();
+    if (t.dismissedAt) throw new Error("任务已移出列表");
     if (t.kind === "restore")
       throw new Error("恢复任务必须选择新的空目标目录重新创建");
     if (t.status === "queued" || active.has(t.status)) return t;
@@ -412,11 +478,88 @@ export class TaskManager {
       return t;
     }
     const c = this.controllers.get(id);
-    if (!c) throw new Error("任务未运行或执行端状态尚未确认");
+    if (!c) {
+      if (
+        t.executionOwner === "remote" &&
+        t.status === "awaiting-reconciliation"
+      )
+        return this.stopRemote(t);
+      throw new Error("任务未运行或执行端状态尚未确认");
+    }
     this.transaction(t, () => {
       t.status = "cancelling";
     });
     c.abort("cancel");
+    return t.executionOwner === "remote"
+      ? this.pending.get(id).then(() => t)
+      : t;
+  }
+  observeLater(t) {
+    if (
+      this.closed ||
+      this.storageError ||
+      !this.reconcileRemote ||
+      !t.connection ||
+      this.observerTimers.has(t.id) ||
+      t.status !== "awaiting-reconciliation"
+    )
+      return;
+    const delay =
+      t.remoteState === "running"
+        ? this.reconcileDelayMs
+        : Math.min(15000, this.reconcileDelayMs * 3);
+    const timer = setTimeout(() => {
+      this.observerTimers.delete(t.id);
+      this.reconcile(t.id).catch(() => {});
+    }, delay);
+    timer.unref?.();
+    this.observerTimers.set(t.id, timer);
+  }
+  applyObservation(t, state) {
+    t.remoteState = state.status;
+    t.lastCheckedAt = now();
+    if (!["offline", "unknown"].includes(state.status))
+      t.lastObservedAt = t.lastCheckedAt;
+    if (terminal.has(state.status)) {
+      t.status = state.status;
+      t.endedAt = now();
+      if (state.result !== undefined) t.result = state.result;
+      else if (state.status === "completed")
+        t.result = { verified: true, remote: true };
+    } else t.status = "awaiting-reconciliation";
+    delete t.error;
+    delete t.errorCode;
+    delete t.errorPath;
+    if (state.error) t.error = state.error;
+    if (state.errorCode) t.errorCode = state.errorCode;
+    if (state.errorPath) t.errorPath = state.errorPath;
+    if (state.progress) t.progress = { ...t.progress, ...state.progress };
+    if (state.itemResults) t.itemResults = structuredClone(state.itemResults);
+    if (state.logs) t.logs = state.logs;
+  }
+  async stopRemote(t) {
+    if (!t.connection || !this.cancelRemote)
+      throw Error("缺少原连接或远端停止接口，无法确认停止");
+    this.transaction(t, () => {
+      t.status = "cancelling";
+      t.observationGeneration = (t.observationGeneration || 0) + 1;
+    });
+    const snapshot = freezeSnapshot(structuredClone(t));
+    let state;
+    try {
+      state = await this.cancelRemote(snapshot);
+    } catch (e) {
+      state = { status: "offline", error: e.message, errorCode: e.code };
+    }
+    if (
+      this.closed ||
+      t.executionId !== snapshot.executionId ||
+      t.attemptId !== snapshot.attemptId
+    )
+      return t;
+    this.transaction(t, () => this.applyObservation(t, state));
+    this.observeLater(t);
+    this.schedule();
     return t;
   }
   async reconcile(id) {
@@ -437,32 +580,29 @@ export class TaskManager {
             throw new Error("执行端状态尚未确认，请重新连接后检查");
           state = await this.reconcileRemote(snapshot);
         } catch (e) {
-          state = { status: "unknown", error: e.message };
+          state = {
+            status: e.code === "PROTOCOL_MISMATCH" ? "unknown" : "offline",
+            error: e.message,
+            errorCode: e.code,
+          };
         }
         // A response belongs only to the observed attempt, never its successor.
         if (
           this.closed ||
           t.status !== "awaiting-reconciliation" ||
           t.executionId !== snapshot.executionId ||
-          t.attemptId !== snapshot.attemptId
+          t.attemptId !== snapshot.attemptId ||
+          t.observationGeneration !== snapshot.observationGeneration
         )
           return t;
-        this.transaction(t, () => {
-          if (terminal.has(state.status)) {
-            t.status = state.status;
-            t.endedAt = now();
-            if (state.result !== undefined) t.result = state.result;
-            delete t.error;
-          }
-          if (state.error) t.error = state.error;
-          if (state.progress) t.progress = { ...t.progress, ...state.progress };
-        });
+        this.transaction(t, () => this.applyObservation(t, state));
         this.schedule();
         return t;
       })
       .finally(() => {
         if (this.reconciliations.get(id) === pending)
           this.reconciliations.delete(id);
+        this.observeLater(t);
       });
     this.reconciliations.set(id, pending);
     return pending;
@@ -479,6 +619,8 @@ export class TaskManager {
   async shutdown() {
     this.closed = true;
     clearTimeout(this.timer);
+    for (const timer of this.observerTimers.values()) clearTimeout(timer);
+    this.observerTimers.clear();
     for (const c of this.controllers.values()) c.abort("detach");
     await Promise.allSettled([...this.pending.values()]);
     this.notify();
