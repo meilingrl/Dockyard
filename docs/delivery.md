@@ -175,3 +175,19 @@ A4 本机复测（验证子代理，main `2993055`，复用 `work/a4-20261113-11
 D3（文件操作子代理，`fix/d3-no-space-diagnosis` 9135c4b）：根因为 APFS 的 statfs 可用空间含不可写保留（实测 300 MiB 卷 7 MiB、1 GiB 21 MiB、4/16 GiB 约 32 MiB；cat/cp/rclone 均在同一点失败，仅 clone 路径报 errno -1）。规则改为 `free < needed - present + 64 MiB` 且文件按 4 KiB 块取整；仅在复制已失败且可写检查未命中后判断，原始错误仍写入日志。验证：`npm test` 60/60；A4 s8 默认规模（clone）返回 DESTINATION_NO_SPACE，前 9 项哈希正确；s7 tiny 仍为 DESTINATION_NOT_WRITABLE。主代理审阅源码并复跑 `npm test`。
 
 未覆盖：16 GiB 以上卷、HFS+/exFAT 的保留量；bytes 路径 s8b 未复跑；Pi 端全部场景。
+
+## B0：回收与恢复方案选型（2026-11-10）
+
+分支 `docs/b0-recovery-contract`（基于 main `3f83578`，worktree `Dockyard/worktrees/b0-recovery-contract`）。Pi 经本机代理隧道（utun，198.18.0.1）TCP 可连但 SSH 握手被关闭，视为仍不可达；没有部署或探测 Pi，A2/A3 实机验收仍待执行。上游研究子代理起草，主代理审查并补充“源为挂载点”边界后集成为 [回收与恢复契约](recovery-contract.md)。
+
+结论：Mac 用系统废纸篓，但经本机助手调用 `NSFileManager trashItemAtURL:resultingItemURL:` 取得落点并由 Dockyard 保存回收条目；不采用自建 `.dockyard-trash`。Pi 由 worker.py 用标准库实现 freedesktop Trash 1.0 回收/恢复部分。两端恢复均为同文件系统不替换 rename，失败不降级为永久删除。新任务 kind 为 `recycle`/`recycle-restore`。
+
+实测（仅生成夹具，Electron 45.2.2，APFS 启动卷）：`shell.trashItem` 返回 undefined；无冲突落点 `~/.Trash/<原名>`；同名第二项改名规则未知；`readdir(~/.Trash)` EPERM，`stat`/rename 已知路径可用；移回后内容与预设 mtime 一致。未验证：resultingItemURL 两种取法、外置/exFAT/网络卷、Finder 放回、打包应用 TCC、Pi 全部情况（只读核对清单在契约 §3.5）。
+
+临时资产：`work/b0-spike/run-c9e23a72`（worktree 内，ignored）保留两个已从废纸篓移回的夹具与日志。**一个 10 字节夹具 `dockyard-b0-spike-c9e23a72.txt`（内容 `B-c9e23a72`）在 ~/.Trash 中被系统改名，无法定位，仍在用户废纸篓**；子代理未绕过 TCC 列目录。需用户在 Finder 放回或自行删除；Dockyard 不清空废纸篓。
+
+待用户决定：恢复目标被占用时 B1 是否只做“失败+输入新名称”；Pi topdir 不可写时是否允许一次性管理员创建 `.Trash-<uid>`；Mac 取不到落点时是否接受仅 Finder 放回的降级（建议不接受）。B1 按契约 §8 拆为 B1-local 与 B1-remote。
+
+### B0 契约 v1 修订与路线整合（2026-11-22）
+
+需求会话与用户对齐的决定写入 [后续方向需求](requirements/next-direction.md)（B-1–B-13），本分支并入该文件并据此把契约修订为 [v1](recovery-contract.md)：v0 §7 三问已决（自动保留两份含恢复；Pi 回收区 `/srv/pi5-data/.Trash-1001`；不接受 `shell.trashItem` 降级，两种助手都不可行则 B1-local 阻塞）；Finder 样式 `name 2.ext`、文件夹整体改名不合并；暂无替换/跳过；回收区只显示用量、不自动清理；移动空间预检（+64 MiB，复用 PR #5 的 `NO_SPACE_MARGIN`）与“已移动/未移动”两组结果。没有未决问题阻塞 B1-local/B2a。创建 Pi 回收区的一次性 sudo 命令写在契约 §3.6，**尚未执行**，须用户在聊天中批准该条命令。路线表按需求 §2 重排，B1 拆为 B1-local/B1-remote，B2 拆为 B2a（Mac→Pi）/B2b，C3 拆为 C3a/C3b。纯文档批次，未改代码、未运行引擎测试、未接触 Pi。
