@@ -251,7 +251,7 @@ sudo mkdir -m 0700 /srv/pi5-data/.Trash-1001 && sudo chown piadmin:piadmin /srv/
 
 ### 8.1 B1-local（Mac）
 
-- 可写：新增 `src/recycle-local.js`（助手调用+条目存储+对账+保留两份命名），`tools/` 下的回收助手（若选 Swift，含打包签名接入），`tests/recycle-local.test.js`。`src/server.js`、`ui/app.js`、`src/tasks.js` 的接入由主代理或指定单一写入者完成。
+- 可写：新增 `src/mac-trash.js`（助手调用+条目存储+对账+保留两份命名）与 `src/mac-recycle.js`（任务与 API 接入；2026-11-22 实现时定名），`tools/` 下的回收助手（若选 Swift，含打包签名接入），`tests/mac-trash.test.js、tests/recycle-api.test.js`。`src/server.js`、`ui/app.js`、`src/tasks.js` 的接入由主代理或指定单一写入者完成。
 - 首步（硬性关口）：实测两种助手至少一种能返回 resultingItemURL，包括同名冲突改名后的落点，并能从该落点 rename 回原位；外置卷能测则测，否则标未覆盖。都不可行 → 停止并报告，不进入后续实现。
 - 验收（仅生成夹具，位于标识清楚的隔离目录；从废纸篓移回的夹具须放回隔离目录）：
   1. 生成文件与目录（含预设 mtime）→ 回收 → 退出并重开（新进程读取条目）→ 在 Dockyard 内恢复 → 逐字节哈希与 mtime 一致。
