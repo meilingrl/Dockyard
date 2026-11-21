@@ -175,3 +175,19 @@ A4 本机复测（验证子代理，main `2993055`，复用 `work/a4-20261113-11
 D3（文件操作子代理，`fix/d3-no-space-diagnosis` 9135c4b）：根因为 APFS 的 statfs 可用空间含不可写保留（实测 300 MiB 卷 7 MiB、1 GiB 21 MiB、4/16 GiB 约 32 MiB；cat/cp/rclone 均在同一点失败，仅 clone 路径报 errno -1）。规则改为 `free < needed - present + 64 MiB` 且文件按 4 KiB 块取整；仅在复制已失败且可写检查未命中后判断，原始错误仍写入日志。验证：`npm test` 60/60；A4 s8 默认规模（clone）返回 DESTINATION_NO_SPACE，前 9 项哈希正确；s7 tiny 仍为 DESTINATION_NOT_WRITABLE。主代理审阅源码并复跑 `npm test`。
 
 未覆盖：16 GiB 以上卷、HFS+/exFAT 的保留量；bytes 路径 s8b 未复跑；Pi 端全部场景。
+
+## B1-local：Mac 废纸篓移入与 Dockyard 内恢复（2026-11-22）
+
+分支 `feat/b1-local-trash`（基于 main `d8f5947`），契约见 B0 v1（PR #4）与需求 B-1–B-13。子代理两步实现，主代理定接口与验收。
+
+实现：
+- `tools/dockyard-trash`：Swift 助手（源码与构建脚本在 `tools/mac-trash-helper/`，universal，ad-hoc 签名 `local.dockyard.trash-helper`），调用 `NSFileManager trashItemAtURL:resultingItemURL:` 后先落盘回执再返回；`rename-excl` 用 `renamex_np(RENAME_EXCL)`。未采用 python3（干净 Mac 上 `/usr/bin/python3` 是会弹出 CLT 安装的桩）。不使用 `shell.trashItem`。
+- `src/mac-trash.js` 适配器：逐项回收、Finder 式保留两份恢复（`name 2.ext`，文件夹整体改名不合并）、回执对账（receipt → 原位置 inode → 废纸篓同名 → located-unknown）。
+- `src/mac-recycle.js` + `src/server.js`：`recycle` / `recycle-restore` 任务（持久、串行、项间停止、重试不重复回收、不自动重试），`POST /api/trash`、`GET /api/trash`、`POST /api/trash/restore`；含 Pi 路径的选择整体拒绝。启动时对账 `trashing` 条目。条目在 `<state>/trash-entries.json`，回执在 `<state>/trash-receipts/`。
+- UI：右键“移到废纸篓”与 ⌘⌫（确认框默认焦点为取消），侧栏“Dockyard 废纸篓”视图（仅列 Dockyard 移入项与合计大小、恢复），任务卡显示同名改名及部分完成。
+
+验证：`npm test` 75/75（主代理复跑）；`npm run test:ui` 通过（主代理复跑，含 ⌘⌫ 取消、确认移入、保留两份恢复）；`npm run package` + `test:release` 3/3（子代理）；`npm run test:mac-trash` 真实废纸篓两次通过（子代理）。主代理另以真实服务器 + 真实助手 + 真实 `~/.Trash` 做端到端：3 项（含嵌套与空目录的文件夹、3 MiB 文件）经 API 移入 → 重启服务 → 原名被占时恢复为 `… 2.txt` → 字节/权限/mtime 全同，占位文件未动，废纸篓无残留。
+
+未覆盖：打包应用从 Finder 启动后的移入/恢复（TCC 与 asar 内助手路径）；外接/exFAT/网络卷；Finder“放回原处”；真实崩溃中断的回收任务（各环节分别有测试）；部分失败与已停止任务卡仅以 API 数据检查。
+
+已知遗留：主代理首次端到端脚本有字段错误，中途退出并清掉了隔离状态，导致 3 个生成夹具留在用户废纸篓（`e2e-a-<8位十六进制>.txt`、`e2e-b-<…>.bin` 约 3 MiB、文件夹 `e2e-folder-<…>` 约 200 KB）；终端无权列出废纸篓，无法定位，已告知用户可在 Finder 中删除。脚本已修正为先打印标识、失败时保留状态。另：现有本机重命名依赖 PATH 中的 `python3`，在干净 Mac 上会触发 CLT 安装提示，待单独修复。
