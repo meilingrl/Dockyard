@@ -9,8 +9,10 @@
     "serve": "node src/server.js",
     "test": "node --test tests/*.test.js",
     "test:ui": "node tests/ui.mjs",
+    "test:mac-trash": "node tests/mac-trash-real.mjs",
     "package": "electron-packager . Dockyard --platform=darwin --arch=arm64 --out=dist --overwrite --asar.unpackDir=tools --ignore='^/(work|tests|docs|dist|.git)(/|$)' --extend-info=tools/Info.plist --app-bundle-id=local.dockyard.desktop && node tools/sign-release.mjs",
-    "test:release": "node --test tests/release.mjs"
+    "test:release": "node --test tests/release.mjs",
+    "build:trash-helper": "sh tools/mac-trash-helper/build.sh"
   },
   "devDependencies": {
     "@electron/packager": "latest",
