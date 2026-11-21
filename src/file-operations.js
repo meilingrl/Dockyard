@@ -97,10 +97,13 @@ export async function validateSelection(c, t) {
   return { sources: items.map((x) => x.source), destination, items };
 }
 
-// Bytes under a local path (no symlink following); null when too large to walk cheaply.
+const BLOCK = 4096;
+// Bytes under a local path (no symlink following), each file rounded up to a 4 KiB
+// allocation block; null when too large to walk cheaply.
 async function localSize(p, budget = { entries: 20000 }) {
   const s = await lstat(p);
-  if (!s.isDirectory()) return s.isFile() ? s.size : 0;
+  if (!s.isDirectory())
+    return s.isFile() ? Math.ceil(s.size / BLOCK) * BLOCK : 0;
   let total = 0;
   for (const name of await readdir(p)) {
     if (--budget.entries < 0) return null;
@@ -109,6 +112,17 @@ async function localSize(p, budget = { entries: 20000 }) {
     total += child;
   }
   return total;
+}
+// statfs free space overstates what APFS lets an ordinary write use. Measured on
+// fresh APFS images by writing until ENOSPC: 7 MiB of the reported free space was
+// unwritable on 300 MiB, 21 MiB on 1 GiB, 32 MiB on 4 GiB and 32 MiB on 16 GiB
+// (plain write, cp, rclone without clone and rclone's clone path all stop there).
+// So a 100 MiB item fails with ~121 MiB "free" on a 1 GiB volume (A4 s8). The
+// margin is twice the largest reserve seen, plus the per-file block rounding in
+// localSize; it stays small enough not to blame space on a disk with room to spare.
+export const NO_SPACE_MARGIN = 64 * 1024 * 1024;
+export function lacksSpace({ free, needed, present = 0 }) {
+  return free < needed - present + NO_SPACE_MARGIN;
 }
 // rclone's same-volume clone path on APFS reports permission/space failures as
 // "errno -1". Only a positive local check replaces the raw message.
@@ -136,7 +150,7 @@ async function diagnoseLocalFailure(item) {
     const present = existing ? ((await localSize(item.target.path)) ?? 0) : 0;
     const fs = await statfs(parent);
     const free = Number(fs.bavail) * Number(fs.bsize);
-    if (free < needed - present)
+    if (lacksSpace({ free, needed, present }))
       return {
         errorCode: "DESTINATION_NO_SPACE",
         error: "目标磁盘空间不足，未能写入此项目；已完成的项目保留",
